@@ -7754,6 +7754,15 @@
           ],
           "title": "Selected Model Available"
         },
+        "model_choices": {
+          "items": {
+            "$ref": "#/components/schemas/DiscoveredModelChoice"
+          },
+          "type": "array",
+          "maxItems": 100,
+          "title": "Model Choices",
+          "default": []
+        },
         "generation_verified": {
           "type": "boolean",
           "const": false,
@@ -7820,6 +7829,29 @@
         "end"
       ],
       "title": "ConsentHistory"
+    },
+    "DiscoveredModelChoice": {
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Id"
+        },
+        "display_name": {
+          "type": "string",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Display Name"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "display_name"
+      ],
+      "title": "DiscoveredModelChoice"
     },
     "ProviderCatalog": {
       "properties": {

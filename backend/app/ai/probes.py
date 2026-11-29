@@ -15,10 +15,16 @@ from app.ai.probes_contracts import (
     CheckStatus,
     ConnectionCheckPut,
     ConnectionCheckView,
+    DiscoveredModelChoice,
     ProviderCatalog,
     ProviderDescriptor,
 )
-from app.models import AIProviderCheck, AIProviderCredential, User
+from app.ai.subscription_credentials import (
+    SubscriptionCredentialProblem,
+    SubscriptionCredentialStore,
+)
+from app.ai.subscription_models import discover_subscription_models
+from app.models import AIProviderCheck, AIProviderCredential, SubscriptionCredential, User
 from app.services.credential_crypto import CredentialEncryptionError, decrypt_credential
 from app.services.rate_limit import check_rate_limit
 from app.services.user_operation_lock import exclusive_user_lifecycle_operation
@@ -31,7 +37,7 @@ def provider_catalog() -> ProviderCatalog:
             authentication=("chatgpt_oauth" if kind == ProviderKind.CHATGPT_PLAN else
                             "optional_api_key" if kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY} else "api_key"),
             custom_endpoint=kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY},
-            model_discovery=kind != ProviderKind.CHATGPT_PLAN,
+            model_discovery=True,
             manual_model=kind != ProviderKind.CHATGPT_PLAN,
         ) for kind in ProviderKind),
         privacy_version=CONNECTION_PRIVACY_VERSION,
@@ -82,7 +88,22 @@ class ProviderCheckService:
             AIProviderCheck.user_id == self._owner.id, AIProviderCheck.connection_id == connection_id,
             AIProviderCheck.configuration_version == connection.configuration_version,
         ).order_by(AIProviderCheck.started_at.desc(), AIProviderCheck.id.desc()).limit(1).execution_options(populate_existing=True))
-        return self._view(row) if row is not None else None
+        if row is None:
+            return None
+        result = self._view(row)
+        if connection.provider_kind == ProviderKind.CHATGPT_PLAN:
+            credential = self._db.get(
+                SubscriptionCredential, (self._owner.id, connection_id), populate_existing=True,
+            )
+            if (
+                credential is None or credential.state != "ready" or credential.encrypted_tokens is None
+                or credential.expires_at is None or _aware(credential.expires_at) <= datetime.now(UTC)
+            ) and result.status in {"available", "model_not_listed"}:
+                return result.model_copy(update={
+                    "status": "credential_unavailable", "models": (), "model_choices": (),
+                    "models_truncated": False, "selected_model_available": None,
+                })
+        return result
 
     def put(
         self, connection_id: UUID, check_id: UUID, payload: ConnectionCheckPut, *, _operation_locked: bool = False,
@@ -118,15 +139,48 @@ class ProviderCheckService:
             self._db.commit()  # Persist the claim before any external operation.
             status: CheckStatus = "unsupported"
             models: tuple[str, ...] = ()
+            model_choices: tuple[DiscoveredModelChoice, ...] = ()
             truncated, available = False, None
             kind = connection.provider_kind
             credential = self._db.get(AIProviderCredential, (self._owner.id, connection_id), populate_existing=True)
             try:
-                secret = decrypt_credential(credential.encrypted_api_key) if credential is not None else None
+                secret = (
+                    decrypt_credential(credential.encrypted_api_key)
+                    if credential is not None and kind != ProviderKind.CHATGPT_PLAN else None
+                )
                 native = kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI}
                 if native and secret is None:
                     status = "authentication"
-                elif kind != ProviderKind.CHATGPT_PLAN:
+                elif kind == ProviderKind.CHATGPT_PLAN:
+                    store = SubscriptionCredentialStore(self._db, owner=self._owner)
+                    try:
+                        private_grant = store.get_grant(connection_id, _operation_locked=True)
+                    except SubscriptionCredentialProblem as exc:
+                        status = "authentication" if exc.code == "reauthentication_required" else "credential_unavailable"
+                    else:
+                        self._db.commit()
+                        catalog = discover_subscription_models(
+                            private_grant, selected_model_id=connection.model_id,
+                            timeout_seconds=min(connection.timeout_seconds, 30),
+                        )
+                        # A disconnect, refresh or configuration mutation must never
+                        # leave a newly successful result attached to stale state.
+                        current_connection = self._connections.get(connection_id)
+                        current_credential = self._db.get(
+                            SubscriptionCredential, (self._owner.id, connection_id), populate_existing=True,
+                        )
+                        if (
+                            current_connection.configuration_version != payload.configuration_version
+                            or current_credential is None or current_credential.state != "ready"
+                            or current_credential.credential_version != private_grant.credential_version
+                        ):
+                            status = "credential_unavailable"
+                        else:
+                            models = tuple(choice.id for choice in catalog.choices)
+                            model_choices = catalog.choices
+                            truncated, available = catalog.truncated, catalog.selected_available
+                            status = "model_not_listed" if available is False else "available"
+                else:
                     base = {
                         ProviderKind.OPENAI_API: "https://api.openai.com/v1",
                         ProviderKind.ANTHROPIC: "https://api.anthropic.com/v1",
@@ -164,6 +218,7 @@ class ProviderCheckService:
                 id=check_id, connection_id=connection_id, configuration_version=payload.configuration_version,
                 privacy_version=payload.privacy_version, started_at=now, completed_at=datetime.now(UTC),
                 status=status, models=models, models_truncated=truncated, selected_model_available=available,
+                model_choices=model_choices,
             )
             row.result = result.model_dump(mode="json")
             self._db.commit()

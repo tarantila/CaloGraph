@@ -27,6 +27,7 @@ def test_catalog_is_explicit_about_chatgpt_and_unknown_capabilities() -> None:
     assert not catalog.health_data_transmission_enabled
     chatgpt = next(provider for provider in catalog.providers if provider.kind == "chatgpt_plan")
     assert chatgpt.availability == "planned" and chatgpt.authentication == "chatgpt_oauth"
+    assert chatgpt.model_discovery is True and chatgpt.manual_model is False
     assert all(provider.streaming is None and provider.tool_calls is None for provider in catalog.providers)
 
 

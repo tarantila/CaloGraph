@@ -384,7 +384,7 @@ def _validate_request_path(endpoint: _Endpoint, path: str, *, native: bool, post
     return _validate_path(path)
 
 
-def _validate_headers(headers: dict[str, str]) -> None:
+def _validate_headers(headers: dict[str, str], *, subscription_models: bool = False) -> None:
     if not isinstance(headers, dict) or len(headers) > 12:
         raise OutboundError("destination_blocked")
     for name, value in headers.items():
@@ -392,12 +392,25 @@ def _validate_headers(headers: dict[str, str]) -> None:
             not isinstance(name, str)
             or not _HEADER_NAME.fullmatch(name)
             or name.lower() in _FORBIDDEN_HEADER_NAMES
-            or name.lower() not in _ALLOWED_HEADER_NAMES
+            or (name.lower() not in _ALLOWED_HEADER_NAMES and not (
+                subscription_models and name.lower() in {"chatgpt-account-id", "originator", "user-agent"}
+            ))
             or not isinstance(value, str)
             or len(value) > 16_384
             or any(ord(char) < 32 or ord(char) > 126 for char in value)
         ):
             raise OutboundError("destination_blocked")
+
+
+def _validate_subscription_model_request(endpoint: _Endpoint, path: str, headers: dict[str, str]) -> None:
+    """Allow the fixed experimental ChatGPT catalog request's extra headers only."""
+    if endpoint.base_url != "https://chatgpt.com/backend-api/codex" or path != "/models?client_version=0.170.0":
+        raise OutboundError("destination_blocked")
+    _validate_headers(headers, subscription_models=True)
+    if set(name.lower() for name in headers) != {"authorization", "chatgpt-account-id", "originator", "user-agent"}:
+        raise OutboundError("destination_blocked")
+    if headers.get("Originator") != "CaloGraph" or headers.get("User-Agent") != "CaloGraph/0.1 (Nutrition Expert)":
+        raise OutboundError("destination_blocked")
 
 
 def _fetch_provider_json(
@@ -414,6 +427,7 @@ def _fetch_provider_json(
     _allow_oauth_error: bool = False,
     _allow_empty_success: bool = False,
     _return_status: bool = False,
+    _subscription_models: bool = False,
 ) -> object:
     """Fetch one bounded JSON resource from a fixed native or allowlisted host."""
     if (
@@ -425,6 +439,7 @@ def _fetch_provider_json(
         or not isinstance(_allow_oauth_error, bool)
         or not isinstance(_allow_empty_success, bool)
         or not isinstance(_return_status, bool)
+        or not isinstance(_subscription_models, bool)
         or not isinstance(_accepted_statuses, tuple)
         or any(isinstance(item, bool) or not isinstance(item, int) or not 100 <= item <= 599 for item in _accepted_statuses)
         or isinstance(max_request_bytes, bool)
@@ -436,8 +451,14 @@ def _fetch_provider_json(
     ):
         raise OutboundError("destination_blocked")
     endpoint = _endpoint(base_url)
-    relative_path = _validate_request_path(endpoint, path, native=native, post=request_body is not None)
-    _validate_headers(headers)
+    if _subscription_models:
+        if not native or request_body is not None:
+            raise OutboundError("destination_blocked")
+        _validate_subscription_model_request(endpoint, path, headers)
+        relative_path = path
+    else:
+        relative_path = _validate_request_path(endpoint, path, native=native, post=request_body is not None)
+        _validate_headers(headers)
     if native:
         if endpoint.scheme != "https" or endpoint.port != 443:
             raise OutboundError("destination_blocked")
@@ -654,4 +675,18 @@ def fetch_provider_json(
     return _fetch_provider_json(
         base_url, path, headers=headers, timeout_seconds=timeout_seconds, native=native,
         request_body=request_body, max_request_bytes=max_request_bytes,
+    )
+
+
+def fetch_chatgpt_subscription_models(access_token: str, workspace_id: str, *, timeout_seconds: int) -> object:
+    """Read metadata from the fixed experimental Codex-compatible model endpoint."""
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "ChatGPT-Account-ID": workspace_id,
+        "Originator": "CaloGraph",
+        "User-Agent": "CaloGraph/0.1 (Nutrition Expert)",
+    }
+    return _fetch_provider_json(
+        "https://chatgpt.com/backend-api/codex", "/models?client_version=0.170.0",
+        headers=headers, timeout_seconds=timeout_seconds, native=True, _subscription_models=True,
     )

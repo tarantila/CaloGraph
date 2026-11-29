@@ -13,6 +13,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from alembic import command
+from app.ai import subscription_models
+from app.ai.probes import ProviderCheckService
+from app.ai.probes_contracts import CONNECTION_PRIVACY_VERSION, ConnectionCheckPut
 from app.ai.subscription_authorization_contracts import (
     SUBSCRIPTION_DEVICE_PRIVACY_ACKNOWLEDGEMENT,
     SubscriptionAuthorizationStart,
@@ -96,6 +99,40 @@ def test_provider_io_holds_exclusive_lock_without_open_database_transaction(db, 
 
     store._revoke = revoke
     store.disconnect(connection_id)
+
+
+@pytest.mark.skipif(
+    not POSTGRES_TESTS_ENABLED,
+    reason="isolated PostgreSQL integration tests are not explicitly enabled",
+)
+def test_subscription_model_discovery_reuses_outer_lock_and_closes_database_transaction(
+    db, user, monkeypatch,
+) -> None:
+    assert engine.dialect.name == "postgresql"
+    now = datetime.now(UTC)
+    connection_id = uuid4()
+    store = SubscriptionCredentialStore(db, owner=user)
+    store.create_draft(connection_id)
+    store.save_verified(connection_id, SubscriptionGrant(
+        access_token=SecretStr("synthetic-access"), refresh_token=SecretStr("synthetic-refresh"),
+        id_token=SecretStr("synthetic-id"), token_type="Bearer", expires_in=3600,
+        scope="openid profile email offline_access api.connectors.read api.connectors.invoke",
+        client_id="app_EMoamEEZ73f0CkXaXp7hrann", subject="synthetic-subject",
+        workspace_id="synthetic-workspace", received_at=now, expires_at=now + timedelta(hours=1),
+    ))
+
+    def fetch(_access, _workspace, *, timeout_seconds):
+        assert timeout_seconds <= 30 and not db.in_transaction()
+        _assert_lock_session_idle_and_exclusive(user.id)
+        return {"models": [{"slug": "synthetic-model", "display_name": "Synthetic Model", "visibility": "list"}]}
+
+    monkeypatch.setattr(subscription_models, "fetch_chatgpt_subscription_models", fetch)
+    result = ProviderCheckService(db, owner=user).put(
+        connection_id, uuid4(), ConnectionCheckPut(
+            configuration_version=1, privacy_version=CONNECTION_PRIVACY_VERSION,
+        ),
+    )
+    assert result.status == "available" and result.models == ("synthetic-model",)
 
 
 @pytest.mark.skipif(

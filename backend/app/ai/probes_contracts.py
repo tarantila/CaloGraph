@@ -36,6 +36,11 @@ class ProviderCatalog(ConnectionContract):
     health_data_transmission_enabled: Literal[False] = False
 
 
+class DiscoveredModelChoice(ConnectionContract):
+    id: DiscoveredModelId
+    display_name: Annotated[str, Field(min_length=1, max_length=200)]
+
+
 class ConnectionCheckPut(ConnectionContract):
     configuration_version: int = Field(ge=1)
     privacy_version: Literal["connection-metadata-2026-11-13"]
@@ -52,4 +57,5 @@ class ConnectionCheckView(ConnectionContract):
     models: tuple[DiscoveredModelId, ...] = Field(max_length=100)
     models_truncated: bool
     selected_model_available: bool | None
+    model_choices: tuple[DiscoveredModelChoice, ...] = Field(default=(), max_length=100)
     generation_verified: Literal[False] = False

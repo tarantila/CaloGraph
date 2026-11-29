@@ -330,10 +330,15 @@ restore superseded credentials. Refresh uses a durable one-use claim and an atom
 ambiguous outcomes require reauthentication and are not retried automatically.
 Disconnect disables local use and commits token removal before one best-effort
 remote revocation. A failed revocation remains unconfirmed and is never retried
-automatically. This remains an experimental Codex-compatible transport and does
-not establish SIWC scope or public Responses API compatibility. The storage
-contract is isolated so a supported SIWC transport can replace it without
-changing product settings. The browser-facing device authorization API is
+automatically. Metadata checks may read the fixed Codex-compatible model
+catalog for this experimental grant, using only the stored access token and
+verified workspace binding. Discovery exposes bounded provider IDs and display
+names; it does not send prompts or health data, activate the connection, or
+establish generation, streaming, tool or public Responses API compatibility.
+This remains an experimental Codex-compatible transport and does not establish
+SIWC scope or public Responses API compatibility. The storage contract is
+isolated so a supported SIWC transport can replace it without changing product
+settings. The browser-facing device authorization API is
 registered under `/api/v1/settings/ai/connections/{connection_id}/subscription`.
 Starting requires the explicit privacy acknowledgement and the current
 credential version. The server returns only a short user code, the fixed
