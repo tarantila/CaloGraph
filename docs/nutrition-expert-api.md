@@ -348,8 +348,18 @@ authorization IDs, account subjects and workspace IDs are never returned.
 Attempts are single-use, encrypted, owner-scoped and bound to the connection
 configuration and credential generation. Replays return the recorded state or
 conflict, and uncertain provider operations are not automatically retried.
-Disconnect cancels outstanding attempts before clearing the local grant.
-Inference integration remains separate.
+Disconnect cancels outstanding attempts before clearing the local grant. An
+internal one-shot generation adapter is now available for the fixed
+Codex-compatible Responses SSE endpoint. It accepts only the existing private
+owner-bound grant shape; its caller remains responsible for account, consent and
+lifecycle authorization and for obtaining a current grant. The adapter does not
+refresh credentials, choose an account or participate in run dispatch. It sends
+only inline image/PDF request parts supported by the existing `AIMedia` bounds;
+request-shape tests do not establish live PDF compatibility. The endpoint
+rejects `max_output_tokens`, so the adapter omits that field while enforcing
+local request, stream, event, deadline and final-text limits. It supports no
+tools and returns only completed final assistant text, the selected model and
+bounded usage counts. Dispatch integration remains separate.
 
 ## OpenAPI validation
 

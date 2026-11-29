@@ -11,9 +11,10 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Buffer
+from collections.abc import Buffer, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
@@ -690,3 +691,145 @@ def fetch_chatgpt_subscription_models(access_token: str, workspace_id: str, *, t
         "https://chatgpt.com/backend-api/codex", "/models?client_version=0.170.0",
         headers=headers, timeout_seconds=timeout_seconds, native=True, _subscription_models=True,
     )
+
+
+@contextmanager
+def fetch_chatgpt_subscription_events(
+    access_token: str, workspace_id: str, request_body: bytes, *, timeout_seconds: int,
+) -> Iterator[Iterator[bytes]]:
+    """POST one bounded SSE request to the fixed experimental subscription endpoint.
+
+    This intentionally has no destination, path, header, redirect, retry, or
+    proxy parameters. The caller must hold the context for the whole parse so
+    early terminal events and all error paths still close the response socket.
+    """
+    if (
+        not isinstance(access_token, str) or not 1 <= len(access_token) <= 16_384
+        or any(ord(char) < 33 or ord(char) > 126 for char in access_token)
+        or not isinstance(workspace_id, str) or not 1 <= len(workspace_id) <= 512
+        or any(ord(char) < 33 or ord(char) > 126 for char in workspace_id)
+        or isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
+        or not 1 <= timeout_seconds <= 60
+        or not isinstance(request_body, bytes) or not 1 <= len(request_body) <= MAX_MEDIA_PROVIDER_REQUEST_BYTES
+    ):
+        raise OutboundError("destination_blocked")
+    if len(request_body) > MAX_PROVIDER_REQUEST_BYTES:
+        try:
+            payload = json.loads(request_body.decode("utf-8"))
+            inputs = payload.get("input") if isinstance(payload, dict) else None
+            has_inline_media = isinstance(inputs, list) and any(
+                isinstance(message, dict)
+                and isinstance(message.get("content"), list)
+                and any(
+                    isinstance(part, dict)
+                    and (
+                        (part.get("type") == "input_image" and isinstance(part.get("image_url"), str)
+                         and part["image_url"].startswith("data:image/"))
+                        or (part.get("type") == "input_file" and isinstance(part.get("file_data"), str)
+                            and part["file_data"].startswith("data:application/pdf;base64,"))
+                    )
+                    for part in message["content"]
+                )
+                for message in inputs
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, RecursionError):
+            has_inline_media = False
+        if not has_inline_media:
+            raise OutboundError("destination_blocked")
+    endpoint = _endpoint("https://chatgpt.com/backend-api/codex")
+    relative_path = "/responses"
+    _validate_path(relative_path)
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "ChatGPT-Account-ID": workspace_id,
+        "Originator": "CaloGraph",
+        "User-Agent": "CaloGraph/0.1 (Nutrition Expert)",
+    }
+    # This exact request is the sole non-JSON exception to the header allowlist.
+    if endpoint.base_url != "https://chatgpt.com/backend-api/codex":
+        raise OutboundError("destination_blocked")
+    deadline = time.monotonic() + timeout_seconds
+    addresses = _resolve(endpoint.host, endpoint.port, deadline, timeout_seconds, native=True)
+    connection = _PinnedHTTPSConnection(endpoint, addresses[0], deadline, timeout_seconds)
+    response: http.client.HTTPResponse | None = None
+    request_started = False
+    try:
+        if time.monotonic() >= deadline:
+            raise OutboundError("timeout", fallback_safe=True)
+        connection.putrequest("POST", f"{endpoint.path}{relative_path}", skip_accept_encoding=True)
+        connection.putheader("Accept", "text/event-stream")
+        connection.putheader("Accept-Encoding", "identity")
+        connection.putheader("Connection", "close")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(len(request_body)))
+        for name, value in headers.items():
+            connection.putheader(name, value)
+        # From this point onward request delivery may be ambiguous on failure.
+        request_started = True
+        connection.endheaders(request_body)
+        if connection.sock is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OutboundError("timeout")
+            connection.sock.settimeout(min(float(timeout_seconds), remaining))
+        response = connection.getresponse()
+        if time.monotonic() >= deadline:
+            raise OutboundError("timeout")
+        status = response.status
+        if status == 429:
+            raise OutboundError("rate_limited", status=status, fallback_safe=True)
+        if status == 503:
+            raise OutboundError("unavailable", status=status, fallback_safe=True)
+        if status in (401, 403):
+            raise OutboundError("authentication", status=status)
+        if 500 <= status <= 599:
+            raise OutboundError("unavailable", status=status)
+        if status != 200:
+            raise OutboundError("http_error", status=status)
+        encoding = response.getheader("Content-Encoding", "identity").strip().lower()
+        content_type_header = response.getheader("Content-Type")
+        content_type = "" if content_type_header is None else content_type_header.split(";", 1)[0].strip().lower()
+        if encoding not in {"", "identity"} or content_type not in {"", "text/event-stream"}:
+            raise OutboundError("invalid_response", status=status)
+        raw_length = response.getheader("Content-Length")
+        if raw_length is not None:
+            if not raw_length.isascii() or not raw_length.isdecimal() or len(raw_length) > 20:
+                raise OutboundError("invalid_response", status=status)
+            try:
+                length = int(raw_length)
+            except ValueError:
+                raise OutboundError("invalid_response", status=status) from None
+            if length > 4 * 1024 * 1024:
+                raise OutboundError("invalid_response", status=status)
+
+        def chunks() -> Iterator[bytes]:
+            total = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OutboundError("timeout", status=status)
+                if connection.sock is not None:
+                    connection.sock.settimeout(min(float(timeout_seconds), remaining))
+                chunk = response.read1(min(16 * 1024, 4 * 1024 * 1024 + 1 - total))
+                if time.monotonic() >= deadline:
+                    raise OutboundError("timeout", status=status)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 4 * 1024 * 1024:
+                    raise OutboundError("invalid_response", status=status)
+                yield chunk
+            if time.monotonic() >= deadline:
+                raise OutboundError("timeout", status=status)
+
+        yield chunks()
+    except OutboundError:
+        raise
+    except TimeoutError:
+        raise OutboundError("timeout", fallback_safe=not request_started) from None
+    except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError):
+        raise OutboundError("unavailable", fallback_safe=not request_started) from None
+    finally:
+        if response is not None:
+            response.close()
+        connection.close()
