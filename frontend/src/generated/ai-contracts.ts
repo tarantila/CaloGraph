@@ -105,6 +105,7 @@ export type ConnectionCheckView = {
   models: ReadonlyArray<string>
   models_truncated: boolean
   selected_model_available: boolean | null
+  model_choices?: ReadonlyArray<DiscoveredModelChoice>
   generation_verified?: false
 }
 
@@ -129,6 +130,11 @@ export type ConversationView = {
   title?: string | null
   created_at: string
   updated_at: string
+}
+
+export type DiscoveredModelChoice = {
+  id: string
+  display_name: string
 }
 
 export type ExpertAnswer = {

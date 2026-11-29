@@ -373,9 +373,12 @@ class SubscriptionCredentialStore:
         row = self._registration(connection_id)
         return None if row is None else self._metadata(row)
 
-    def get_grant(self, connection_id: UUID, *, now: datetime | None = None) -> _PrivateSubscriptionGrant:
+    def get_grant(
+        self, connection_id: UUID, *, now: datetime | None = None, _operation_locked: bool = False,
+    ) -> _PrivateSubscriptionGrant:
         current = self._utc(now or datetime.now(UTC))
-        with exclusive_user_lifecycle_operation(self._db, self._owner_id):
+        context = nullcontext() if _operation_locked else exclusive_user_lifecycle_operation(self._db, self._owner_id)
+        with context:
             connection = self._connection(connection_id)
             row = self._registration(connection_id)
             if row is None or row.state != "ready" or row.encrypted_tokens is None or row.expires_at is None:

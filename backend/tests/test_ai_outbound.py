@@ -440,6 +440,47 @@ def test_request_path_cannot_change_destination_or_add_query(path: str, local_pr
     assert error.value.code == "destination_blocked"
 
 
+def test_subscription_catalog_query_and_headers_require_the_fixed_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = "https://chatgpt.com/backend-api/codex"
+    headers = {
+        "Authorization": "Bearer synthetic-access", "ChatGPT-Account-ID": "synthetic-workspace",
+        "Originator": "CaloGraph", "User-Agent": "CaloGraph/0.1 (Nutrition Expert)",
+    }
+    monkeypatch.setattr(outbound, "_resolve", lambda *_args, **_kwargs: (_ for _ in ()).throw(OutboundError("timeout")))
+    with pytest.raises(OutboundError) as error:
+        fetch_provider_json(fixed, "/models?client_version=0.170.0", headers={}, timeout_seconds=3, native=True)
+    assert error.value.code == "destination_blocked"
+    with pytest.raises(OutboundError) as error:
+        fetch_provider_json(fixed, "/models", headers=headers, timeout_seconds=3, native=True)
+    assert error.value.code == "destination_blocked"
+    with pytest.raises(OutboundError) as error:
+        _fetch_provider_json(
+            fixed, "/models?client_version=0.170.0", headers=headers,
+            timeout_seconds=3, native=True, _subscription_models=True,
+        )
+    assert error.value.code == "timeout"
+
+
+def test_subscription_catalog_transport_uses_fixed_compatibility_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = {}
+
+    def fetch(base_url, path, **kwargs):
+        seen.update(base_url=base_url, path=path, **kwargs)
+        return {"models": []}
+
+    monkeypatch.setattr(outbound, "_fetch_provider_json", fetch)
+    assert outbound.fetch_chatgpt_subscription_models(
+        "synthetic-access", "synthetic-workspace", timeout_seconds=30,
+    ) == {"models": []}
+    assert seen["base_url"] == "https://chatgpt.com/backend-api/codex"
+    assert seen["path"] == "/models?client_version=0.170.0"
+    assert seen["native"] is True and seen.get("request_body") is None
+    assert seen["headers"] == {
+        "Authorization": "Bearer synthetic-access", "ChatGPT-Account-ID": "synthetic-workspace",
+        "Originator": "CaloGraph", "User-Agent": "CaloGraph/0.1 (Nutrition Expert)",
+    }
+
+
 @pytest.mark.parametrize(
     "headers",
     [
