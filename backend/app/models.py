@@ -400,7 +400,7 @@ class AIConsent(Base):
         ),
         CheckConstraint("configuration_version >= 1", name="ck_ai_consents_configuration_version"),
         CheckConstraint(
-            "provider_kind IN ('openai_api', 'anthropic', 'gemini', 'local', 'gateway')",
+            "provider_kind IN ('openai_api', 'chatgpt_plan', 'anthropic', 'gemini', 'local', 'gateway')",
             name="ck_ai_consents_provider_kind",
         ),
         CheckConstraint("length(trim(model_id)) > 0", name="ck_ai_consents_model_id"),

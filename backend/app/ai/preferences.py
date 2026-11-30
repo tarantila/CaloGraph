@@ -12,6 +12,7 @@ from app.ai.connections_contracts import ConnectionContract
 from app.ai.contracts import ProviderKind
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
+from app.ai.subscription_readiness import subscription_credential_ready
 from app.models import AIActiveConnection, AIProviderConnection, AIRoutingConfiguration, User
 from app.services.user_operation_lock import (
     exclusive_user_lifecycle_operation,
@@ -49,10 +50,10 @@ class AISettingsService:
             return self._get_legacy()
 
     def _get_legacy(self) -> AISettingsView:
-        connection_id = self._db.scalar(
-            select(AIActiveConnection.connection_id)
+        connection = self._db.scalar(
+            select(AIProviderConnection)
             .join(
-                AIProviderConnection,
+                AIActiveConnection,
                 (AIProviderConnection.user_id == AIActiveConnection.user_id)
                 & (AIProviderConnection.id == AIActiveConnection.connection_id),
             )
@@ -60,7 +61,12 @@ class AISettingsService:
                 AIActiveConnection.user_id == self._owner.id,
                 AIProviderConnection.enabled.is_(True),
             )
+            .execution_options(populate_existing=True)
         )
+        connection_id = connection.id if connection and (
+            connection.provider_kind != ProviderKind.CHATGPT_PLAN
+            or subscription_credential_ready(self._db, self._owner.id, connection.id)
+        ) else None
         return AISettingsView(active_connection_id=connection_id)
 
     def put(self, payload: AISettingsPut, *, _operation_locked: bool = False) -> AISettingsView:
@@ -69,7 +75,11 @@ class AISettingsService:
             self._connections._active()
             if payload.active_connection_id is not None:
                 connection = self._connections.get(payload.active_connection_id)
-                if not connection.enabled or connection.provider_kind == ProviderKind.CHATGPT_PLAN:
+                if not connection.enabled:
+                    raise ConnectionProblem("ai-connection-not-enabled", 422, "Bitte eine aktivierte verfügbare Verbindung wählen.")
+                if connection.provider_kind == ProviderKind.CHATGPT_PLAN and not subscription_credential_ready(
+                    self._db, self._owner.id, connection.id,
+                ):
                     raise ConnectionProblem("ai-connection-not-enabled", 422, "Bitte eine aktivierte verfügbare Verbindung wählen.")
                 if connection.configuration_version != payload.configuration_version:
                     raise ConnectionProblem("ai-configuration-changed", 409, "Die Verbindung wurde geändert. Bitte neu laden.")

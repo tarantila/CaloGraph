@@ -197,4 +197,35 @@ def test_chatgpt_plan_is_not_an_unsupported_private_generation_adapter(monkeypat
     monkeypatch.setattr(generation, "fetch_provider_json", lambda *_args, **_kwargs: pytest.fail("no transport"))
     with pytest.raises(generation.GenerationFailure) as error:
         generation.generate(ProviderKind.CHATGPT_PLAN, base_url=None, key=None, request=request(), timeout_seconds=10)
-    assert error.value.code == "unsupported_provider"
+    assert error.value.code == "credential_unavailable"
+
+
+def test_subscription_generation_receives_only_the_matching_private_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    from uuid import uuid4
+
+    from app.ai.subscription_credentials import _PrivateSubscriptionGrant
+
+    owner_id, connection_id = uuid4(), uuid4()
+    grant = _PrivateSubscriptionGrant(object(), owner_id, connection_id, 1)
+    calls = []
+    expected = generation.GenerationResult(
+        content="synthetic response", model_id="synthetic-model", finish_reason=FinishReason.SUCCESS,
+    )
+    monkeypatch.setattr(generation, "generate_subscription", lambda received, _request, timeout: calls.append((received, timeout)) or expected)
+    assert generation.generate(
+        ProviderKind.CHATGPT_PLAN, base_url=None, key=None, request=request(), timeout_seconds=90,
+        subscription_grant=grant,
+    ) == expected
+    assert calls == [(grant, 60)]
+    with pytest.raises(generation.GenerationFailure) as error:
+        generation.generate(
+            ProviderKind.CHATGPT_PLAN, base_url=None, key=SecretStr(SECRET), request=request(),
+            timeout_seconds=10, subscription_grant=grant,
+        )
+    assert error.value.code == "credential_unavailable"
+    with pytest.raises(generation.GenerationFailure) as error:
+        generation.generate(
+            ProviderKind.LOCAL, base_url="http://localhost:11434/v1", key=None,
+            request=request(), timeout_seconds=10, subscription_grant=grant,
+        )
+    assert error.value.code == "credential_unavailable"

@@ -14,6 +14,14 @@ from sqlalchemy.orm import sessionmaker
 
 from alembic import command
 from app.ai import subscription_models
+from app.ai.connections import ConnectionProblem
+from app.ai.consents import AIConsentService
+from app.ai.consents_contracts import (
+    CONSENT_POLICY_VERSION,
+    AIConsentPut,
+    ConsentDataUse,
+    ConsentHistory,
+)
 from app.ai.probes import ProviderCheckService
 from app.ai.probes_contracts import CONNECTION_PRIVACY_VERSION, ConnectionCheckPut
 from app.ai.subscription_authorization_contracts import (
@@ -31,7 +39,11 @@ from app.models import (
     SubscriptionDeviceAuthorization,
     User,
 )
-from app.services.user_operation_lock import UserOperationBusy, exclusive_user_lifecycle_operation
+from app.services.user_operation_lock import (
+    UserOperationBusy,
+    exclusive_user_lifecycle_operation,
+    shared_user_operation,
+)
 
 POSTGRES_TESTS_ENABLED = (
     os.environ.get("CALOGRAPH_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") == "1"
@@ -99,6 +111,80 @@ def test_provider_io_holds_exclusive_lock_without_open_database_transaction(db, 
 
     store._revoke = revoke
     store.disconnect(connection_id)
+
+
+@pytest.mark.skipif(
+    not POSTGRES_TESTS_ENABLED,
+    reason="isolated PostgreSQL integration tests are not explicitly enabled",
+)
+def test_prepared_grant_and_consent_are_rechecked_under_final_shared_lock(db, user):
+    from app.expert.runs import _grant_matches_current
+
+    assert engine.dialect.name == "postgresql"
+    now = datetime.now(UTC)
+    connection_id = uuid4()
+    store = SubscriptionCredentialStore(db, owner=user)
+    store.create_draft(connection_id)
+    store.save_verified(connection_id, SubscriptionGrant(
+        access_token=SecretStr("synthetic-access"), refresh_token=SecretStr("synthetic-refresh"),
+        id_token=SecretStr("synthetic-id"), token_type="Bearer", expires_in=3600,
+        scope="openid profile email offline_access api.connectors.read api.connectors.invoke",
+        client_id="app_EMoamEEZ73f0CkXaXp7hrann", subject="synthetic-subject",
+        workspace_id="synthetic-workspace", received_at=now, expires_at=now + timedelta(hours=1),
+    ))
+    connection = db.get(AIProviderConnection, (user.id, connection_id))
+    assert connection is not None
+    connection.enabled, connection.model_id = True, "synthetic-model"
+    db.commit()
+    consent, _ = AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+        connection_id=connection_id, configuration_version=connection.configuration_version,
+        purpose="nutrition_chat", data_domains=("nutrition",), include_meal_names=False,
+        history=ConsentHistory(mode="all_available", start=None, end=None),
+        policy_version=CONSENT_POLICY_VERSION,
+    ))
+    private_grant = SubscriptionCredentialStore(db, owner=user).get_grant(connection_id)
+    use = ConsentDataUse(
+        purpose="nutrition_chat", data_domains=("nutrition",), include_meal_names=False,
+        include_attachments=False, start=now.date(), end=now.date(),
+    )
+
+    # The dispatch reader holds the shared account lock while it checks both
+    # the prepared grant generation and consent. A lifecycle mutation cannot
+    # race between these reads and the durable dispatch claim.
+    with SessionLocal() as final_db, shared_user_operation(final_db, user.id):
+        assert _grant_matches_current(final_db, user.id, connection_id, private_grant)
+        assert AIConsentService(final_db, owner=user).require_usable(
+            consent.id, use, _operation_locked=True,
+        ).state == "active"
+        with SessionLocal() as writer:
+            owner = writer.get(User, user.id)
+            assert owner is not None
+            with pytest.raises(UserOperationBusy), exclusive_user_lifecycle_operation(writer, user.id):
+                pytest.fail("lifecycle writer entered while final dispatch authorization held its shared lock")
+
+    AIConsentService(db, owner=user).revoke(consent.id)
+    with (
+        SessionLocal() as final_db,
+        shared_user_operation(final_db, user.id),
+        pytest.raises(ConnectionProblem),
+    ):
+        AIConsentService(final_db, owner=user).require_usable(
+            consent.id, use, _operation_locked=True,
+        )
+
+    with SessionLocal() as writer:
+        owner = writer.get(User, user.id)
+        assert owner is not None
+        with exclusive_user_lifecycle_operation(writer, user.id):
+            current = writer.get(SubscriptionCredential, (user.id, connection_id))
+            current_connection = writer.get(AIProviderConnection, (user.id, connection_id))
+            assert current is not None and current_connection is not None
+            current.credential_version += 1
+            current.state, current.encrypted_tokens, current.expires_at = "reauth_required", None, None
+            current_connection.enabled = False
+            writer.commit()
+    with SessionLocal() as final_db, shared_user_operation(final_db, user.id):
+        assert not _grant_matches_current(final_db, user.id, connection_id, private_grant)
 
 
 @pytest.mark.skipif(
@@ -234,7 +320,7 @@ def test_0065_upgrade_adds_device_attempts_and_retained_receipts(monkeypatch):
                 "binding": b"synthetic-ciphertext", "now": datetime.now(UTC)})
             session.commit()
 
-        command.upgrade(config, "20261128_0066")
+        command.upgrade(config, "head")
         command.check(config)
         inspector = sa.inspect(schema_engine)
         assert {"ai_subscription_device_authorizations", "ai_subscription_device_authorization_receipts"} <= set(

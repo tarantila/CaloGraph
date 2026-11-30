@@ -197,3 +197,80 @@ def test_retained_revocations_upgrade_backfill_guard_and_owner_cleanup() -> None
         command.check(config)
     finally:
         engine.dispose()
+
+
+@pytest.mark.skipif(
+    not POSTGRES_TESTS_ENABLED,
+    reason="isolated PostgreSQL integration tests are not explicitly enabled",
+)
+def test_subscription_consent_constraint_upgrade_preserves_existing_rows_and_guards_downgrade() -> None:
+    assert application_engine.dialect.name == "postgresql"
+    database_url = os.environ["CALOGRAPH_POSTGRES_TEST_URL"]
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    engine = create_engine(database_url, pool_pre_ping=True)
+    api_owner, plan_owner = uuid4(), uuid4()
+    api_connection, plan_connection = uuid4(), uuid4()
+    api_consent, plan_consent = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    try:
+        head = ScriptDirectory.from_config(config).get_current_head()
+        command.stamp(config, head)
+        command.downgrade(config, "20261128_0066")
+        with engine.begin() as connection:
+            for owner_id, name in ((api_owner, "api-consent"), (plan_owner, "plan-consent")):
+                connection.execute(sa.insert(User).values(
+                    id=owner_id, username=f"{name}-{uuid4()}", password_hash="synthetic-only",
+                    language="de", timezone="Europe/Berlin", week_starts_on=1,
+                    preferred_weight_unit="kg", raw_payload_retention_days=0,
+                    is_active=True, is_admin=False, created_at=now, updated_at=now,
+                ))
+            connection.execute(text(
+                "INSERT INTO ai_provider_connections "
+                "(user_id,id,label,provider_kind,model_id,enabled,configuration_version,created_at,updated_at) "
+                "VALUES (:owner,:id,'API','openai_api','api-model',true,1,:now,:now)"
+            ), {"owner": api_owner, "id": api_connection, "now": now})
+            connection.execute(text(
+                "INSERT INTO ai_consents "
+                "(user_id,id,connection_id,configuration_version,provider_kind,model_id,purpose,data_domains,"
+                "include_meal_names,include_attachments,history_mode,history_start,history_end,policy_version,created_at) "
+                "VALUES (:owner,:consent,:connection,1,'openai_api','api-model','nutrition_chat',"
+                "'[\"nutrition\"]'::json,false,false,'all_available',NULL,NULL,'expert-data-2026-11-14',:now)"
+            ), {"owner": api_owner, "consent": api_consent, "connection": api_connection, "now": now})
+
+        command.upgrade(config, "20261130_0067")
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO ai_provider_connections "
+                "(user_id,id,label,provider_kind,model_id,enabled,configuration_version,created_at,updated_at) "
+                "VALUES (:owner,:id,'Plan','chatgpt_plan','plan-model',true,1,:now,:now)"
+            ), {"owner": plan_owner, "id": plan_connection, "now": now})
+            connection.execute(text(
+                "INSERT INTO ai_consents "
+                "(user_id,id,connection_id,configuration_version,provider_kind,model_id,purpose,data_domains,"
+                "include_meal_names,include_attachments,history_mode,history_start,history_end,policy_version,created_at) "
+                "VALUES (:owner,:consent,:connection,1,'chatgpt_plan','plan-model','nutrition_chat',"
+                "'[\"nutrition\"]'::json,false,false,'all_available',NULL,NULL,'expert-data-2026-11-14',:now)"
+            ), {"owner": plan_owner, "consent": plan_consent, "connection": plan_connection, "now": now})
+        with pytest.raises(RuntimeError, match="Refusing to remove the ChatGPT-plan consent constraint"):
+            command.downgrade(config, "20261128_0066")
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261130_0067"
+            assert connection.scalar(text("SELECT count(*) FROM ai_consents WHERE id=:id"), {"id": api_consent}) == 1
+            assert connection.scalar(text("SELECT count(*) FROM ai_consents WHERE id=:id"), {"id": plan_consent}) == 1
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM ai_consents WHERE user_id=:owner AND id=:id"),
+                               {"owner": plan_owner, "id": plan_consent})
+        command.downgrade(config, "20261128_0066")
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT count(*) FROM ai_consents WHERE id=:id"), {"id": api_consent}) == 1
+        command.upgrade(config, "20261130_0067")
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM users WHERE id IN (:api,:plan)"),
+                               {"api": api_owner, "plan": plan_owner})
+        command.downgrade(config, "20261128_0066")
+        command.upgrade(config, head)
+        command.check(config)
+    finally:
+        engine.dispose()

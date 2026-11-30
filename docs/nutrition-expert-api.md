@@ -174,6 +174,15 @@ to transmit nutrition or health data. Stored local/loopback URLs are configurati
 only; a future outbound adapter must enforce its destination policy before use.
 ChatGPT-plan access remains a distinct mandatory v1 provider and requires its
 supported authentication flow; API keys cannot configure it through this resource.
+The dedicated `PUT /api/v1/settings/ai/connections/{connection_id}/subscription/configuration`
+sets only `model_id`, `enabled`, and the expected connection `configuration_version`.
+It is owner-scoped, CSRF-protected and compare-and-swap versioned. Enabling or
+changing the selected model requires ready stored subscription credentials and a
+successful metadata check from the last 24 hours that explicitly lists that model.
+Credential readiness reads metadata only; an expired ready grant may still be
+refreshable at dispatch. Disabling or clearing the selection does not require a
+catalog or usable credential. Configuration does not select a connection, create
+consent or grant permission to send health data.
 
 `GET /api/v1/settings/ai/routing` returns the account's ordered connection list,
 enabled state, readiness and current configuration version. Before the first
@@ -359,7 +368,13 @@ request-shape tests do not establish live PDF compatibility. The endpoint
 rejects `max_output_tokens`, so the adapter omits that field while enforcing
 local request, stream, event, deadline and final-text limits. It supports no
 tools and returns only completed final assistant text, the selected model and
-bounded usage counts. Dispatch integration remains separate.
+bounded usage counts. The backend now integrates this adapter with the existing
+legacy active-connection and ordered fallback dispatch paths. Each attempt obtains
+its own owner/connection grant before final authorization, then rechecks credential
+generation, route, model, account and purpose-specific consent at the durable
+dispatch boundary. Grants are never persisted in run state. The provider catalog
+continues to mark ChatGPT-plan availability as `planned` until the browser settings
+flow is implemented; there is no supported browser configuration flow yet.
 
 ## OpenAPI validation
 
