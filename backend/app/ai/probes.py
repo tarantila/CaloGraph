@@ -33,7 +33,7 @@ from app.services.user_operation_lock import exclusive_user_lifecycle_operation
 def provider_catalog() -> ProviderCatalog:
     return ProviderCatalog(
         providers=tuple(ProviderDescriptor(
-            kind=kind, availability="planned" if kind == ProviderKind.CHATGPT_PLAN else "available",
+            kind=kind, availability="available",
             authentication=("chatgpt_oauth" if kind == ProviderKind.CHATGPT_PLAN else
                             "optional_api_key" if kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY} else "api_key"),
             custom_endpoint=kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY},
