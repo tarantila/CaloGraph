@@ -14,7 +14,7 @@ from app.api.router import api_router
 from app.auth.password_policy import validate_password_blocklist
 from app.config import settings
 from app.database import engine
-from app.problem_types import DATA_EXPORT_BUSY
+from app.problem_types import DATA_EXPORT_BUSY, USER_OPERATION_BUSY
 from app.security_events import (
     log_security_event,
     security_reference,
@@ -179,7 +179,7 @@ async def busy_user_operation(
             if request.url.path.startswith(("/api/v1/expert/", "/api/v1/settings/ai/")) else "application/json"
         ),
         content={
-            "type": getattr(_exc, "problem_type", "about:blank"),
+            "type": getattr(_exc, "problem_type", USER_OPERATION_BUSY),
             "title": "Anfrage fehlgeschlagen",
             "status": 409,
             "detail": "Für dieses Konto läuft gerade eine administrative Operation.",

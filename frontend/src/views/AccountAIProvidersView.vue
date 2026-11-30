@@ -5,6 +5,7 @@ import { captureAuthIdentity, isAuthIdentityCurrent } from '../auth-session'
 import { useAuthStore } from '../stores/auth'
 import AIConsentSettingsCard from '../components/AIConsentSettingsCard.vue'
 import AIRoutingSettingsCard from '../components/AIRoutingSettingsCard.vue'
+import ChatGPTSubscriptionConnection from '../components/ChatGPTSubscriptionConnection.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { CONNECTION_PRIVACY_VERSION } from '../generated/ai-contracts'
 import type { AISettingsView, ConnectionCheckView, ProviderCatalog, ProviderConnectionPage, ProviderConnectionPut, ProviderConnectionView, ProviderKind } from '../generated/ai-contracts'
@@ -32,6 +33,7 @@ const checks = ref<Record<string, ConnectionCheckView | null>>({})
 const activeId = ref<string | null>(null)
 const loading = ref(true)
 const busy = ref(false)
+const subscriptionBusy = ref(false)
 const routingBusy = ref(false)
 const consentBusy = ref(false)
 const enabledConnectionIds = ref<string[]>([])
@@ -52,13 +54,13 @@ const accessSaved = ref(false)
 const formHeading = ref<HTMLElement | null>(null)
 const deleteTarget = ref<ProviderConnectionView | null>(null)
 const deleteError = ref('')
-let connectionId = clientUuid()
+const connectionId = ref(clientUuid())
 let pendingCheck: { id: string; connectionId: string; version: number } | null = null
 let hydrating = false
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 
 const current = computed(() => connections.value.find(item => item.id === editingId.value) ?? null)
-const controlsBusy = computed(() => busy.value || routingBusy.value || consentBusy.value)
+const controlsBusy = computed(() => busy.value || subscriptionBusy.value || routingBusy.value || consentBusy.value)
 const customEndpoint = computed(() => provider.value === 'local' || provider.value === 'gateway')
 const nativeKeyRequired = computed(() => ['openai_api', 'anthropic', 'gemini'].includes(provider.value))
 const hasKey = computed(() => keyMode.value === 'replace' ? Boolean(apiKey.value.trim()) : keyMode.value === 'keep' && Boolean(current.value?.has_credential))
@@ -67,8 +69,7 @@ const privacySupported = computed(() => catalog.value?.privacy_version === CONNE
 const chosenModel = computed(() => modelChoice.value === '__manual__' ? manualModel.value.trim() : modelChoice.value)
 const modelOptions = computed(() => Array.from(new Set([...models.value, ...(current.value?.model_id ? [current.value.model_id] : [])])))
 const endpointNeedsKey = computed(() => Boolean(customEndpoint.value && current.value?.has_credential && current.value.base_url !== baseUrl.value.trim() && keyMode.value === 'keep'))
-const availableProviders = computed(() => catalog.value?.providers.filter(item => item.availability === 'available' && item.kind !== 'chatgpt_plan') ?? [])
-const chatgptPlanned = computed(() => catalog.value?.providers.some(item => item.kind === 'chatgpt_plan' && item.availability === 'planned') ?? false)
+const availableProviders = computed(() => catalog.value?.providers.filter(item => item.availability === 'available') ?? [])
 
 function providerLabel(kind: ProviderKind): string { return t(`accountAISetup.providers.${kind}`) }
 function reloadSession(): void { window.location.reload() }
@@ -89,7 +90,7 @@ function edit(item: ProviderConnectionView | null, kind: ProviderKind = provider
   hydrating = true
   provider.value = item?.provider_kind ?? kind
   editingId.value = item?.id ?? null
-  connectionId = item?.id ?? clientUuid()
+  connectionId.value = item?.id ?? clientUuid()
   baseUrl.value = item?.base_url ?? ''
   apiKey.value = ''
   keyMode.value = item?.has_credential ? 'keep' : 'replace'
@@ -137,6 +138,15 @@ function applyConnection(saved: ProviderConnectionView): void {
   apiKey.value = ''; keyMode.value = saved.has_credential ? 'keep' : 'replace'
   hydrating = false
 }
+function applySubscriptionConnection(saved: ProviderConnectionView): void {
+  connections.value = connections.value.some(item => item.id === saved.id)
+    ? connections.value.map(item => item.id === saved.id ? saved : item)
+    : [...connections.value, saved]
+  editingId.value = saved.id
+  connectionId.value = saved.id
+  provider.value = 'chatgpt_plan'
+  if (!saved.enabled && activeId.value === saved.id) activeId.value = null
+}
 async function persist(discovery: boolean): Promise<ProviderConnectionView> {
   if (!alive()) throw new Error('stale session')
   const kind = provider.value
@@ -153,7 +163,7 @@ async function persist(discovery: boolean): Promise<ProviderConnectionView> {
   if (keyMode.value === 'replace' && apiKey.value) payload.api_key = apiKey.value
   else if (keyMode.value === 'remove') payload.api_key = null
   if (!alive()) throw new Error('stale session')
-  const saved = await api<ProviderConnectionView>(`/settings/ai/connections/${connectionId}`, { method: 'PUT', body: JSON.stringify(payload) })
+  const saved = await api<ProviderConnectionView>(`/settings/ai/connections/${connectionId.value}`, { method: 'PUT', body: JSON.stringify(payload) })
   if (!alive()) throw new Error('stale session')
   applyConnection(saved)
   return saved
@@ -186,7 +196,7 @@ async function saveModel(afterSuccessfulCheck = false): Promise<void> {
   if (keyMode.value === 'remove' || (keyMode.value === 'replace' && apiKey.value.trim())) return
   busy.value = true; error.value = ''; message.value = ''
   try {
-    const id = current.value?.id ?? connectionId
+    const id = current.value?.id ?? connectionId.value
     const payload: ProviderConnectionPut = {
       label: current.value?.label ?? providerLabel(provider.value),
       provider_kind: provider.value as ProviderConnectionPut['provider_kind'],
@@ -253,8 +263,16 @@ onBeforeUnmount(() => { disposed = true; apiKey.value = ''; if (feedbackTimer) c
       <section class="card form-card" aria-labelledby="ai-setup-heading">
         <h2 id="ai-setup-heading" ref="formHeading" tabindex="-1">{{ t('accountAISetup.setupTitle') }}</h2>
         <label class="field provider-picker"><span>{{ t('accountAISetup.provider') }}</span><select v-model="provider" name="ai-provider" :disabled="controlsBusy" @change="chooseProvider"><option v-for="item in availableProviders" :key="item.kind" :value="item.kind">{{ providerLabel(item.kind) }}</option></select></label>
-        <aside v-if="chatgptPlanned" class="provider-notice"><strong>{{ t('accountAISetup.chatgpt') }}</strong></aside>
-        <form class="ai-setup-form" @submit.prevent>
+        <ChatGPTSubscriptionConnection
+          v-if="provider === 'chatgpt_plan'"
+          :key="`${provider}:${connectionId}`"
+          :connection-id="connectionId"
+          :existing="Boolean(current)"
+          :connection="current"
+          @busy="subscriptionBusy = $event"
+          @changed="applySubscriptionConnection"
+        />
+        <form v-else class="ai-setup-form" @submit.prevent>
           <fieldset :disabled="controlsBusy">
             <label v-if="customEndpoint" class="field"><span>{{ t('accountAISetup.endpoint') }}</span><input v-model="baseUrl" name="ai-endpoint" type="url" required maxlength="2048" placeholder="http://dein-server:11434/v1" /></label>
             <p v-if="customEndpoint" class="help">{{ t('accountAISetup.endpointHelp') }}</p>
@@ -282,8 +300,8 @@ onBeforeUnmount(() => { disposed = true; apiKey.value = ''; if (feedbackTimer) c
           </fieldset>
         </form>
       </section>
-      <AIRoutingSettingsCard v-if="connections.length" :connections="connections" :paused="busy || consentBusy" @busy="routingBusy = $event" @changed="activeId = $event.primary_connection_id; enabledConnectionIds = $event.entries.filter(item => item.enabled).map(item => item.connection_id)" @configure="configure" @remove="deleteTarget = $event" />
-      <AIConsentSettingsCard v-if="connections.length" :connections="connections" :paused="busy || routingBusy" :enabled-connection-ids="enabledConnectionIds" @busy="consentBusy = $event" />
+      <AIRoutingSettingsCard v-if="connections.length" :connections="connections" :paused="busy || subscriptionBusy || consentBusy" @busy="routingBusy = $event" @changed="activeId = $event.primary_connection_id; enabledConnectionIds = $event.entries.filter(item => item.enabled).map(item => item.connection_id)" @configure="configure" @remove="deleteTarget = $event" />
+      <AIConsentSettingsCard v-if="connections.length" :connections="connections" :paused="busy || subscriptionBusy || routingBusy" :enabled-connection-ids="enabledConnectionIds" @busy="consentBusy = $event" />
     </template>
     <ConfirmDialog v-if="deleteTarget" :open="true" :title="t('accountAIProviders.deleteTitle')" :description="t('accountAIProviders.deleteDescription')" :confirm-label="t('accountAIProviders.deleteConfirm')" danger :pending="busy" :error="deleteError" @confirm="remove" @close="deleteTarget = null" />
   </section>
@@ -296,7 +314,6 @@ onBeforeUnmount(() => { disposed = true; apiKey.value = ''; if (feedbackTimer) c
 .setup-notice { border-inline-start: .25rem solid var(--accent); }
 .setup-notice p { margin: 0; }
 .privacy-notice { padding-block: 1rem; }
-.provider-notice { padding: 1rem; background: var(--surface-soft); border-radius: .6rem; }
 .provider-picker { max-width: 30rem; margin-block: 1rem; }
 .ai-setup-form fieldset { display: grid; gap: 1rem; min-width: 0; border: 0; padding: 0; margin: 0; }
 .field { min-width: 0; }

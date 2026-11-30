@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { captureAuthIdentity, isAuthIdentityCurrent } from '../auth-session'
 import type { AIConsentPage, ProviderConnectionView } from '../generated/ai-contracts'
 import { i18n } from '../i18n'
@@ -29,7 +29,48 @@ const readTokens: Record<string, number> = {}
 const revokeTokens: Record<string, number> = {}
 const snapshots = new Map<string, string>()
 const pendingReads = new Set<string>()
+const inFlightReads = new Set<string>()
+const retryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (retry: boolean) => void }>()
 let disposed = false
+
+const USER_OPERATION_BUSY = 'urn:calograph:problem:user-operation-busy'
+const consentReadRetryDelays = [250, 500, 1_000] as const
+
+function cancelRetry(id: string): void {
+  const pending = retryTimers.get(id)
+  if (!pending) return
+  clearTimeout(pending.timer)
+  retryTimers.delete(id)
+  pending.resolve(false)
+}
+
+function waitForRetry(id: string, delay: number, isCurrent: () => boolean): Promise<boolean> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      retryTimers.delete(id)
+      resolve(isCurrent())
+    }, delay)
+    retryTimers.set(id, { timer, resolve })
+  })
+}
+
+async function fetchConnectionStateWithBusyRetry(id: string, isCurrent: () => boolean): Promise<ConsentState | null> {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await fetchConnectionState(id) }
+    catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409 || error.problemType !== USER_OPERATION_BUSY) throw error
+      if (!isCurrent()) return null
+      if (attempt >= consentReadRetryDelays.length) {
+        // If a model check still owns the account lock, let the parent resume
+        // this read after its busy state clears instead of surfacing a false error.
+        if (props.paused) return null
+        throw error
+      }
+      const retry = await waitForRetry(id, consentReadRetryDelays[attempt]!, isCurrent)
+      if (!retry) return null
+    }
+  }
+}
 
 function providerLabel(item: ProviderConnectionView): string {
   return t(`accountAISetup.providers.${item.provider_kind}`)
@@ -83,13 +124,22 @@ async function fetchConnectionState(id: string): Promise<ConsentState> {
 
 async function loadConnection(id: string): Promise<void> {
   if (!isPresent(id) || props.paused || revoking.value[id]) { pendingReads.add(id); return }
+  if (inFlightReads.has(id)) return
   const expected = readTokens[id] = (readTokens[id] ?? 0) + 1
+  pendingReads.delete(id)
+  inFlightReads.add(id)
   states.value = { ...states.value, [id]: 'loading' }
   errors.value = { ...errors.value, [id]: '' }
   messages.value = { ...messages.value, [id]: '' }
+  let deferred = false
   try {
-    const state = await fetchConnectionState(id)
+    const state = await fetchConnectionStateWithBusyRetry(id, () => isPresent(id) && readTokens[id] === expected)
     if (!isPresent(id) || readTokens[id] !== expected) return
+    if (state === null) {
+      deferred = props.paused
+      if (deferred) pendingReads.add(id)
+      return
+    }
     states.value = { ...states.value, [id]: state }
   } catch {
     if (isPresent(id) && readTokens[id] === expected) {
@@ -97,7 +147,9 @@ async function loadConnection(id: string): Promise<void> {
       errors.value = { ...errors.value, [id]: t('accountAIProviders.consentLoadFailed') }
     }
   } finally {
-    if (readTokens[id] === expected) pendingReads.delete(id)
+    if (readTokens[id] === expected && !deferred) pendingReads.delete(id)
+    inFlightReads.delete(id)
+    if (pendingReads.has(id) && isPresent(id) && !props.paused) void loadConnection(id)
   }
 }
 
@@ -106,6 +158,7 @@ function syncConnections(): void {
   for (const connection of props.connections) {
     const snapshot = `${connection.configuration_version}:${connection.enabled}:${connection.model_id ?? ''}`
     if (snapshots.get(connection.id) !== snapshot) {
+      cancelRetry(connection.id)
       readTokens[connection.id] = (readTokens[connection.id] ?? 0) + 1
       snapshots.set(connection.id, snapshot)
       pendingReads.add(connection.id)
@@ -117,6 +170,7 @@ function syncConnections(): void {
   for (const id of [...snapshots.keys()]) {
     if (activeIds.has(id)) continue
     snapshots.delete(id)
+    cancelRetry(id)
     pendingReads.delete(id)
     readTokens[id] = (readTokens[id] ?? 0) + 1
     const remainingStates = { ...states.value }; delete remainingStates[id]
@@ -177,7 +231,11 @@ watch(() => props.connections.map(item => `${item.id}:${item.configuration_versi
 watch(() => props.paused, value => { if (!value) syncConnections() })
 watch(() => activeReads.value > 0 || grantBusy.value || Object.values(revoking.value).some(Boolean), value => emit('busy', value), { flush: 'sync' })
 onMounted(syncConnections)
-onBeforeUnmount(() => { disposed = true; emit('busy', false); for (const id of Object.keys(readTokens)) readTokens[id] += 1 })
+onBeforeUnmount(() => {
+  disposed = true
+  emit('busy', false)
+  for (const id of Object.keys(readTokens)) { readTokens[id] += 1; cancelRetry(id) }
+})
 </script>
 
 <template>

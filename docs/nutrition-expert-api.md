@@ -201,7 +201,8 @@ version.
 
 `GET /api/v1/settings/ai/providers` describes settings availability, authentication
 and model-discovery support. Unknown generation/streaming/tool/schema capabilities
-remain null. ChatGPT-plan is explicitly planned, separate from API-key providers.
+remain null. ChatGPT-plan is available through its separate browser device-code
+connection flow and does not use the API-key connection contract.
 
 `PUT /api/v1/settings/ai/connections/{connection_id}/checks/{check_id}` requires
 CSRF, the current `configuration_version` and explicit acknowledgement of
@@ -372,9 +373,9 @@ bounded usage counts. The backend now integrates this adapter with the existing
 legacy active-connection and ordered fallback dispatch paths. Each attempt obtains
 its own owner/connection grant before final authorization, then rechecks credential
 generation, route, model, account and purpose-specific consent at the durable
-dispatch boundary. Grants are never persisted in run state. The provider catalog
-continues to mark ChatGPT-plan availability as `planned` until the browser settings
-flow is implemented; there is no supported browser configuration flow yet.
+dispatch boundary. Grants are never persisted in run state. The browser settings
+flow uses a short device code, keeps tokens on the server, and loads current model
+metadata after sign-in without sending a prompt or health data.
 
 ## OpenAPI validation
 
