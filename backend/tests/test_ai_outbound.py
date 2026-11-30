@@ -481,6 +481,91 @@ def test_subscription_catalog_transport_uses_fixed_compatibility_contract(monkey
     }
 
 
+@pytest.mark.parametrize("content_length", [True, False])
+@pytest.mark.parametrize("oversized", [False, True])
+def test_subscription_catalog_has_a_separate_bounded_response_allowance(
+    monkeypatch: pytest.MonkeyPatch, content_length: bool, oversized: bool,
+) -> None:
+    payload = json.dumps({
+        "models": [{"slug": "synthetic-model", "display_name": "Synthetic", "visibility": "list"}],
+        "padding": "x" * (outbound.MAX_SUBSCRIPTION_MODEL_RESPONSE_BYTES if oversized else 850 * 1024),
+    }).encode()
+    assert len(payload) > outbound.MAX_PROVIDER_RESPONSE_BYTES
+
+    class Response:
+        status = 200
+        offset = 0
+        closed = False
+
+        def getheader(self, name, default=None):
+            return {"Content-Type": "application/json", "Content-Length": str(len(payload)) if content_length else None}.get(name, default)
+
+        def read1(self, size):
+            chunk = payload[self.offset:self.offset + size]
+            self.offset += len(chunk)
+            return chunk
+
+        def close(self):
+            self.closed = True
+
+    response = Response()
+
+    class Connection:
+        sock = None
+        closed = False
+
+        def __init__(self, *_args):
+            pass
+
+        def putrequest(self, *_args, **_kwargs):
+            pass
+
+        def putheader(self, *_args):
+            pass
+
+        def endheaders(self, *_args):
+            pass
+
+        def getresponse(self):
+            return response
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(outbound, "_resolve", lambda *_args, **_kwargs: (_Address(socket.AF_INET, ipaddress.ip_address("93.184.216.34")),))
+    monkeypatch.setattr(outbound, "_PinnedHTTPSConnection", Connection)
+    if oversized:
+        with pytest.raises(OutboundError) as error:
+            outbound.fetch_chatgpt_subscription_models("synthetic-access", "synthetic-workspace", timeout_seconds=3)
+        assert error.value.code == "invalid_response"
+        assert response.offset <= outbound.MAX_SUBSCRIPTION_MODEL_RESPONSE_BYTES + 1
+        if content_length:
+            assert response.offset == 0
+    else:
+        result = outbound.fetch_chatgpt_subscription_models("synthetic-access", "synthetic-workspace", timeout_seconds=3)
+        assert isinstance(result, dict) and result["models"][0]["slug"] == "synthetic-model"
+        assert response.offset == len(payload)
+    assert response.closed
+
+
+@pytest.mark.parametrize(("base", "path", "native", "body"), [
+    ("https://api.openai.com/v1", "/models?client_version=0.170.0", True, None),
+    ("https://chatgpt.com/backend-api/codex", "/responses", True, None),
+    ("https://chatgpt.com/backend-api/codex", "/models?client_version=0.170.0", False, None),
+    ("https://chatgpt.com/backend-api/codex", "/models?client_version=0.170.0", True, b"{}"),
+])
+def test_subscription_catalog_allowance_cannot_be_used_for_other_requests(
+    monkeypatch: pytest.MonkeyPatch, base: str, path: str, native: bool, body: bytes | None,
+) -> None:
+    monkeypatch.setattr(outbound, "_resolve", lambda *_args, **_kwargs: pytest.fail("unexpected DNS"))
+    with pytest.raises(OutboundError) as error:
+        _fetch_provider_json(
+            base, path, headers={"Authorization": "Bearer synthetic-access", "ChatGPT-Account-ID": "synthetic-workspace", "Originator": "CaloGraph", "User-Agent": "CaloGraph/0.1 (Nutrition Expert)"},
+            timeout_seconds=3, native=native, request_body=body, _subscription_models=True,
+        )
+    assert error.value.code == "destination_blocked"
+
+
 @pytest.mark.parametrize(
     "headers",
     [

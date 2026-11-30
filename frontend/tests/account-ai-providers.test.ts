@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }))
+const { apiMock, clipboardWriteMock } = vi.hoisted(() => ({ apiMock: vi.fn(), clipboardWriteMock: vi.fn() }))
 
 vi.mock('../src/api', () => ({
   api: apiMock,
@@ -29,9 +29,12 @@ const catalog = {
   ], privacy_version: privacyVersion,
 }
 const mountedWrappers: Array<{ unmount: () => void }> = []
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 
 beforeEach(() => {
   apiMock.mockReset()
+  clipboardWriteMock.mockReset().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWriteMock } })
   vi.spyOn(window, 'open').mockReturnValue(null)
   setActivePinia(createPinia())
   useAuthStore().user = {
@@ -66,6 +69,55 @@ async function mountLoaded() {
 }
 
 describe('AI provider account settings', () => {
+  it.each([
+    { rejects: false, message: 'Sign-in code copied' },
+    { rejects: true, message: 'Could not copy the sign-in code.' },
+  ])('copies only the visible device code and reports clipboard result (rejects: $rejects)', async ({ rejects, message }) => {
+    clipboardWriteMock.mockImplementation(rejects ? async () => { throw new Error('clipboard unavailable') } : async () => undefined)
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/^\/settings\/ai\/connections\/[^/]+\/subscription\/authorizations\/[^/]+$/.test(path) && options?.method === 'PUT') {
+        const parts = path.split('/')
+        return {
+          id: parts.pop(), state: 'pending', created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(), next_poll_at: new Date(Date.now() + 5_000).toISOString(),
+          poll_interval_seconds: 5, user_code: 'ABCD-EFGH', verification_uri: 'https://auth.openai.com/codex/device',
+        }
+      }
+      if (/^\/settings\/ai\/connections\/[^/]+$/.test(path)) return {
+        ...connection, id: path.split('/')[4], provider_kind: 'chatgpt_plan', label: 'ChatGPT (subscription)',
+        model_id: null, base_url: null, enabled: false, has_credential: false,
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const wrapper = mount(ChatGPTSubscriptionConnection, { props: { connectionId: 'plan-new', existing: false, connection: null } })
+    mountedWrappers.push(wrapper)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    const copy = wrapper.get('button[aria-label="Copy sign-in code"]')
+    await copy.trigger('click')
+    await flushPromises()
+    expect(clipboardWriteMock).toHaveBeenCalledExactlyOnceWith('ABCD-EFGH')
+    expect(wrapper.text()).toContain(message)
+  })
+
+  it('does not offer a copy action for terminal device authorization codes', async () => {
+    apiMock.mockImplementation(async (path: string) => {
+      if (path.endsWith('/subscription')) return { state: 'disconnected', credential_version: 0, expires_at: null, has_credential: false }
+      if (path.endsWith('/authorizations/current')) return {
+        id: 'attempt-terminal', state: 'expired', created_at: new Date().toISOString(), expires_at: new Date().toISOString(),
+        next_poll_at: null, poll_interval_seconds: 5, user_code: 'STALE-CODE', verification_uri: 'https://auth.openai.com/codex/device',
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const wrapper = mount(ChatGPTSubscriptionConnection, { props: { connectionId: 'plan-old', existing: true, connection: null } })
+    mountedWrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Continue with ChatGPT')
+    expect(wrapper.find('button[aria-label="Copy sign-in code"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('STALE-CODE')
+    expect(clipboardWriteMock).not.toHaveBeenCalled()
+  })
+
   it('autosaves a selected model without resubmitting credentials', async () => {
     const wrapper = await mountLoaded()
     expect(wrapper.find('select[name="ai-provider"] option[value="chatgpt_plan"]').exists()).toBe(true)
@@ -411,4 +463,6 @@ afterEach(() => {
   for (const wrapper of mountedWrappers.splice(0)) wrapper.unmount()
   vi.restoreAllMocks()
   vi.useRealTimers()
+  if (originalClipboardDescriptor) Object.defineProperty(navigator, 'clipboard', originalClipboardDescriptor)
+  else Reflect.deleteProperty(navigator, 'clipboard')
 })

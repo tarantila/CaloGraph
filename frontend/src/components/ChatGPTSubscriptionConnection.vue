@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { PhCopy } from '@phosphor-icons/vue'
 import { api } from '../api'
 import { captureAuthIdentity, isAuthIdentityCurrent } from '../auth-session'
 import type {
@@ -25,6 +26,7 @@ const identity = captureAuthIdentity()
 let disposed = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
+let codeFeedbackTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let pendingStartId: string | null = null
 let polling = false
@@ -39,6 +41,8 @@ const models = ref<ConnectionCheckView['model_choices']>([])
 const modelId = ref(props.connection?.model_id ?? '')
 const error = ref('')
 const feedback = ref('')
+const codeFeedback = ref('')
+const codeCopyFailed = ref(false)
 const busy = ref(false)
 const checkingModels = ref(false)
 const catalogMessage = ref('')
@@ -57,6 +61,18 @@ function alive(expected = generation): boolean {
 function setBusy(value: boolean): void { busy.value = value; emit('busy', value) }
 function clearTimer(): void { if (timer) clearTimeout(timer); timer = undefined }
 function clearFeedback(): void { if (feedbackTimer) clearTimeout(feedbackTimer); feedbackTimer = undefined; feedback.value = '' }
+function clearCodeFeedback(): void {
+  if (codeFeedbackTimer) clearTimeout(codeFeedbackTimer)
+  codeFeedbackTimer = undefined
+  codeFeedback.value = ''
+  codeCopyFailed.value = false
+}
+function showCodeFeedback(message: string, failed = false): void {
+  clearCodeFeedback()
+  codeCopyFailed.value = failed
+  codeFeedback.value = message
+  codeFeedbackTimer = setTimeout(clearCodeFeedback, 2_500)
+}
 function showSaved(): void {
   clearFeedback()
   feedback.value = t('accountAISetup.subscription.saved')
@@ -94,7 +110,9 @@ async function readAttempt(id: string, expected = generation): Promise<Subscript
 }
 async function applyAuthorization(result: SubscriptionAuthorizationView, expected: number): Promise<void> {
   if (!alive(expected)) return
+  const previousCode = authorization.value?.user_code
   authorization.value = result
+  if (!result.user_code || result.user_code !== previousCode || isTerminal(result)) clearCodeFeedback()
   clearTimer()
   if (result.state === 'pending') schedulePoll(result, expected)
   else if (['starting', 'polling', 'exchanging'].includes(result.state)) {
@@ -116,6 +134,20 @@ async function applyAuthorization(result: SubscriptionAuthorizationView, expecte
       await request
       if (alive(expected)) { startUnconfirmed.value = false; error.value = '' }
     } finally { if (completionPromise === request) completionPromise = null }
+  }
+}
+async function copyDeviceCode(): Promise<void> {
+  const expected = generation
+  const code = authorization.value?.user_code
+  if (!code || !authorization.value || isTerminal(authorization.value) || !alive(expected)) return
+  clearCodeFeedback()
+  try {
+    await navigator.clipboard.writeText(code)
+    if (!alive(expected) || authorization.value?.user_code !== code || isTerminal(authorization.value)) return
+    showCodeFeedback(t('accountAISetup.subscription.codeCopied'))
+  } catch {
+    if (!alive(expected) || authorization.value?.user_code !== code || isTerminal(authorization.value)) return
+    showCodeFeedback(t('accountAISetup.subscription.codeCopyFailed'), true)
   }
 }
 async function readCurrent(expected = generation): Promise<SubscriptionAuthorizationView | null> {
@@ -284,7 +316,7 @@ async function cancelAuthorization(): Promise<void> {
   try {
     await api<void>(authPath(id), { method: 'DELETE' })
     if (!alive(expected)) return
-    clearTimer()
+    clearTimer(); clearCodeFeedback()
     authorization.value = null
     pendingStartId = null; startUnconfirmed.value = false
     if (props.existing) {
@@ -399,7 +431,7 @@ watch(() => [props.connectionId, props.existing, props.connection?.configuration
     return
   }
   generation += 1
-  clearTimer(); clearFeedback(); polling = false; lastCheckVersion = null
+  clearTimer(); clearFeedback(); clearCodeFeedback(); polling = false; lastCheckVersion = null
   pendingStartId = null; startUnconfirmed.value = false
   configurationUnconfirmed.value = false; completionPromise = null
   statusReadRequired.value = props.existing
@@ -409,7 +441,7 @@ watch(() => [props.connectionId, props.existing, props.connection?.configuration
   if (props.existing) await syncReady(generation)
 }, { flush: 'sync' })
 onMounted(() => { if (props.existing) void syncReady(generation) })
-onBeforeUnmount(() => { disposed = true; generation += 1; clearTimer(); clearFeedback(); emit('busy', false) })
+onBeforeUnmount(() => { disposed = true; generation += 1; clearTimer(); clearFeedback(); clearCodeFeedback(); emit('busy', false) })
 </script>
 
 <template>
@@ -423,7 +455,13 @@ onBeforeUnmount(() => { disposed = true; generation += 1; clearTimer(); clearFee
 
     <div v-if="activeAuthorization && authorization" class="device-step" role="status">
       <p>{{ t('accountAISetup.subscription.deviceInstructions') }}</p>
-      <p v-if="authorization.user_code" class="device-code" aria-label="ChatGPT device code">{{ authorization.user_code }}</p>
+      <div v-if="authorization.user_code" class="device-code-row">
+        <p class="device-code" aria-label="ChatGPT device code">{{ authorization.user_code }}</p>
+        <button class="button secondary compact-action device-code-copy" type="button" :aria-label="t('accountAISetup.subscription.copyCode')" :title="t('accountAISetup.subscription.copyCode')" @click="copyDeviceCode">
+          <PhCopy :size="16" aria-hidden="true" />
+        </button>
+      </div>
+      <p v-if="codeFeedback" class="code-copy-feedback" :class="{ 'copy-error': codeCopyFailed }" role="status" aria-live="polite">{{ codeFeedback }}</p>
       <a :href="verificationUrl" target="_blank" rel="noopener noreferrer">{{ t('accountAISetup.subscription.verifyLink') }}</a>
       <p class="help">{{ t('accountAISetup.subscription.waiting') }}</p>
       <button class="button secondary compact-action" type="button" :disabled="busy" @click="cancelAuthorization">{{ t('accountAISetup.subscription.cancel') }}</button>
@@ -464,6 +502,12 @@ onBeforeUnmount(() => { disposed = true; generation += 1; clearTimer(); clearFee
 .device-step { display: grid; gap: .75rem; padding: 1rem; background: var(--surface-soft); border-radius: .6rem; }
 .device-step p { margin: 0; }
 .device-code { font-size: 1.5rem; font-weight: 600; letter-spacing: .16em; overflow-wrap: anywhere; user-select: all; }
+.device-code-row { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; min-width: 0; }
+.device-code-row .device-code { margin: 0; }
+.device-code-copy { flex: 0 0 auto; width: 2.25rem !important; min-width: 2.25rem; padding-inline: 0 !important; }
+.device-code-copy svg { display: block; }
+.code-copy-feedback { color: var(--success); font-size: .8rem; }
+.code-copy-feedback.copy-error { color: var(--danger); }
 .device-step a, .text-action { color: var(--accent); text-decoration: underline; justify-self: start; }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
 .subscription-models { display: grid; gap: .65rem; }

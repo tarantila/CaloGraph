@@ -41,6 +41,7 @@ _PUBLIC_MESSAGES: dict[OutboundCode, str] = {
     "http_error": "The provider request failed.",
 }
 MAX_PROVIDER_RESPONSE_BYTES = 256 * 1024
+MAX_SUBSCRIPTION_MODEL_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PROVIDER_REQUEST_BYTES = 256 * 1024
 MAX_MEDIA_PROVIDER_REQUEST_BYTES = 16 * 1024 * 1024
 MAX_PROVIDER_TIMEOUT_SECONDS = 300
@@ -460,6 +461,10 @@ def _fetch_provider_json(
     else:
         relative_path = _validate_request_path(endpoint, path, native=native, post=request_body is not None)
         _validate_headers(headers)
+    # The fixed metadata catalog includes sizeable model instructions. Its
+    # separately bounded allowance never applies to other provider or OAuth I/O.
+    response_limit = MAX_SUBSCRIPTION_MODEL_RESPONSE_BYTES if _subscription_models else MAX_PROVIDER_RESPONSE_BYTES
+    body_limit = min(response_limit, MAX_OAUTH_BODY_BYTES) if (_allow_oauth_error or _return_status) else response_limit
     if native:
         if endpoint.scheme != "https" or endpoint.port != 443:
             raise OutboundError("destination_blocked")
@@ -529,7 +534,7 @@ def _fetch_provider_json(
         content_length = response.getheader("Content-Length")
         if content_length is not None:
             try:
-                if int(content_length) > min(MAX_PROVIDER_RESPONSE_BYTES, MAX_OAUTH_BODY_BYTES if (_allow_oauth_error or _return_status) else MAX_PROVIDER_RESPONSE_BYTES):
+                if int(content_length) > body_limit:
                     raise OutboundError("invalid_response", status=status)
             except ValueError:
                 raise OutboundError("invalid_response", status=status) from None
@@ -538,10 +543,6 @@ def _fetch_provider_json(
             if remaining <= 0:
                 raise OutboundError("timeout")
             connection.sock.settimeout(min(float(timeout_seconds), remaining))
-        body_limit = min(
-            MAX_PROVIDER_RESPONSE_BYTES,
-            MAX_OAUTH_BODY_BYTES if (_allow_oauth_error or _return_status) else MAX_PROVIDER_RESPONSE_BYTES,
-        )
         body = bytearray()
         while len(body) <= body_limit:
             remaining = deadline - time.monotonic()
