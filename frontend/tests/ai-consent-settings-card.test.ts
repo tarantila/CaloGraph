@@ -2,8 +2,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }))
-vi.mock('../src/api', () => ({ api: apiMock }))
+vi.mock('../src/api', async importOriginal => ({ ...(await importOriginal<typeof import('../src/api')>()), api: apiMock }))
 
+import { ApiError } from '../src/api'
 import AIConsentSettingsCard from '../src/components/AIConsentSettingsCard.vue'
 import type { AIConsentView, ProviderConnectionView } from '../src/generated/ai-contracts'
 import { setLocale } from '../src/i18n'
@@ -89,5 +90,53 @@ describe('AIConsentSettingsCard', () => {
     expect(wrapper.text()).toContain('Permissions could not be revoked. Try again.')
     expect(wrapper.findAll('button').some(button => button.text().trim() === 'Revoke permissions')).toBe(true)
     expect(wrapper.text()).not.toContain('No active AI permissions.')
+  })
+
+  it('retries only the user-operation-busy consent read and resumes after a long model check', async () => {
+    vi.useFakeTimers()
+    let reads = 0
+    apiMock.mockImplementation(async (path: string) => {
+      if (!path.startsWith('/settings/ai/consents?')) throw new Error(`Unexpected API request: ${path}`)
+      reads += 1
+      if (reads <= 4) throw new ApiError('Account operation is busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy')
+      return page([], null)
+    })
+    const wrapper = mount(AIConsentSettingsCard, { props: { connections: [connection], enabledConnectionIds: [connection.id] } })
+    mountedWrappers.push(wrapper)
+    await flushPromises()
+    await wrapper.setProps({ paused: true })
+    await vi.advanceTimersByTimeAsync(1_750)
+    await flushPromises()
+    expect(reads).toBe(4)
+    expect(wrapper.text()).not.toContain('Permissions could not be loaded.')
+
+    await wrapper.setProps({ paused: false })
+    await flushPromises()
+    expect(reads).toBe(5)
+    expect(wrapper.text()).toContain('No active AI permissions.')
+    expect(wrapper.findAll('button').some(button => button.text().trim() === 'Grant permission')).toBe(true)
+    expect(wrapper.text()).not.toContain('Permissions could not be loaded.')
+  })
+
+  it('keeps genuine consent read failures visible without retrying them', async () => {
+    apiMock.mockRejectedValue(new ApiError('Forbidden', 403, undefined, undefined, 'urn:calograph:problem:admin-required'))
+    const wrapper = mount(AIConsentSettingsCard, { props: { connections: [connection], enabledConnectionIds: [connection.id] } })
+    mountedWrappers.push(wrapper)
+    await flushPromises()
+    expect(apiMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Permissions could not be loaded.')
+    expect(wrapper.findAll('button').some(button => button.text().trim() === 'Try again')).toBe(true)
+  })
+
+  it('cancels a scheduled busy retry when the consent card unmounts', async () => {
+    vi.useFakeTimers()
+    apiMock.mockRejectedValue(new ApiError('Account operation is busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+    const wrapper = mount(AIConsentSettingsCard, { props: { connections: [connection] } })
+    await flushPromises()
+    expect(apiMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(apiMock).toHaveBeenCalledTimes(1)
   })
 })

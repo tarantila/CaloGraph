@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PhCopy } from '@phosphor-icons/vue'
 import { api } from '../api'
 import { captureAuthIdentity, isAuthIdentityCurrent } from '../auth-session'
@@ -45,6 +45,7 @@ const codeFeedback = ref('')
 const codeCopyFailed = ref(false)
 const busy = ref(false)
 const checkingModels = ref(false)
+const effectiveBusy = computed(() => busy.value || checkingModels.value)
 const catalogMessage = ref('')
 const disconnectConfirm = ref(false)
 const startUnconfirmed = ref(false)
@@ -58,7 +59,7 @@ const verificationUrl = 'https://auth.openai.com/codex/device'
 function alive(expected = generation): boolean {
   return !disposed && generation === expected && isAuthIdentityCurrent(identity)
 }
-function setBusy(value: boolean): void { busy.value = value; emit('busy', value) }
+function setBusy(value: boolean): void { busy.value = value }
 function clearTimer(): void { if (timer) clearTimeout(timer); timer = undefined }
 function clearFeedback(): void { if (feedbackTimer) clearTimeout(feedbackTimer); feedbackTimer = undefined; feedback.value = '' }
 function clearCodeFeedback(): void {
@@ -356,7 +357,7 @@ async function saveModel(wanted: string): Promise<void> {
     showSaved()
     // Each changed configuration needs a current metadata check before another model can be saved.
     lastCheckVersion = null
-    void nextTick(() => { if (alive(expected)) void discoverModels(expected) })
+    await discoverModels(expected)
   } catch {
     if (!alive(expected)) return
     // A lost response can have committed the CAS write. Read its current version
@@ -440,6 +441,7 @@ watch(() => [props.connectionId, props.existing, props.connection?.configuration
   authorization.value = null; status.value = null; models.value = []; error.value = ''
   if (props.existing) await syncReady(generation)
 }, { flush: 'sync' })
+watch(effectiveBusy, value => emit('busy', value), { immediate: true, flush: 'sync' })
 onMounted(() => { if (props.existing) void syncReady(generation) })
 onBeforeUnmount(() => { disposed = true; generation += 1; clearTimer(); clearFeedback(); clearCodeFeedback(); emit('busy', false) })
 </script>

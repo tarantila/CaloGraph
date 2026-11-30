@@ -20,7 +20,11 @@ from app.ai.consents_contracts import (
 from app.ai.subscription_credentials import SubscriptionCredentialStore
 from app.ai.subscription_device_contracts import SubscriptionGrant
 from app.models import AIConsent, AIConsentRevocation, AIProviderConnection, User
-from app.services.user_operation_lock import InactiveUserOperation
+from app.problem_types import USER_OPERATION_BUSY
+from app.services.user_operation_lock import (
+    InactiveUserOperation,
+    exclusive_user_lifecycle_operation,
+)
 from tests.test_ai_connections import KEY, login
 
 PATH = "/api/v1/settings/ai/consents"
@@ -323,6 +327,28 @@ def test_connection_deletion_cascades_consent_and_inactive_account_cannot_read(
     db.commit()
     with pytest.raises(InactiveUserOperation):
         service.list(AIConsentListQuery())
+
+
+def test_consent_list_reports_a_retryable_account_lock_then_returns_no_grants(
+    client: TestClient, user: User, db: Session, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    login(client)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("reading consent state must not use credentials, provider requests or health data")
+
+    monkeypatch.setattr(connection_module, "decrypt_credential", forbidden)
+    monkeypatch.setattr("app.ai.probes.fetch_provider_json", forbidden)
+    monkeypatch.setattr("app.expert.service.NutritionExpertReader.get_nutrition_days", forbidden)
+    query = {"connection_id": str(uuid4()), "limit": 50}
+    with exclusive_user_lifecycle_operation(db, user.id):
+        response = client.get(PATH, params=query)
+    assert response.status_code == 409
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["type"] == USER_OPERATION_BUSY
+    recovered = client.get(PATH, params=query)
+    assert recovered.status_code == 200
+    assert recovered.json() == {"items": [], "next_after": None}
 
 
 def test_rest_auth_csrf_replay_privacy_and_no_decryption(

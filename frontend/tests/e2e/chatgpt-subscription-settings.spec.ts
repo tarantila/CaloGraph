@@ -31,6 +31,7 @@ test('ChatGPT plan connects with a browser device code and saves a discovered mo
   let attemptId = ''
   let version = 1
   let selectedModel: string | null = null
+  let consentReads = 0
   const connection = () => ({
     id: connectionId, label: 'ChatGPT (Abonnement)', provider_kind: 'chatgpt_plan', model_id: selectedModel,
     base_url: null, enabled: Boolean(selectedModel), timeout_seconds: 60, configuration_version: version,
@@ -48,8 +49,18 @@ test('ChatGPT plan connects with a browser device code and saves a discovered mo
     }
     if (path === '/settings/ai/connections' && method === 'GET') return json(route, { items: connectionId ? [connection()] : [], next_after: null })
     if (path === '/settings/ai/preferences' && method === 'GET') return json(route, { active_connection_id: null })
-    if (path === '/settings/ai/routing' && method === 'GET') return json(route, { configuration_version: 1, entries: [], primary_connection_id: null })
-    if (path === '/settings/ai/consents' && method === 'GET') return json(route, { items: [], next_after: null })
+    if (path === '/settings/ai/routing' && method === 'GET') return json(route, {
+      configuration_version: version,
+      entries: connectionId ? [{ connection_id: connectionId, position: 0, enabled: Boolean(selectedModel), provider_kind: 'chatgpt_plan', label: 'ChatGPT (subscription)', model_id: selectedModel, ready: Boolean(selectedModel) }] : [],
+      primary_connection_id: selectedModel ? connectionId : null,
+    })
+    if (path === '/settings/ai/consents' && method === 'GET') {
+      consentReads += 1
+      if (consentReads === 1) return json(route, {
+        type: 'urn:calograph:problem:user-operation-busy', title: 'Account operation is busy', detail: 'A settings operation is already in progress.', status: 409,
+      }, 409)
+      return json(route, { items: [], next_after: null })
+    }
     if (/^\/settings\/ai\/connections\/[^/]+\/subscription\/authorizations\/[^/]+$/.test(path) && method === 'PUT') {
       const parts = path.split('/')
       connectionId = parts[4]!
@@ -65,6 +76,7 @@ test('ChatGPT plan connects with a browser device code and saves a discovered mo
     if (path === `/settings/ai/connections/${connectionId}/subscription/authorizations/current` && method === 'GET') return json(route, null)
     if (path === `/settings/ai/connections/${connectionId}/checks/latest` && method === 'GET') return json(route, null)
     if (/^\/settings\/ai\/connections\/[^/]+\/checks\/[^/]+$/.test(path) && method === 'PUT') {
+      await new Promise(resolve => setTimeout(resolve, 1_200))
       const body = request.postDataJSON() as { configuration_version: number; privacy_version: string }
       expect(body).toEqual({ configuration_version: version, privacy_version: 'connection-metadata-2026-11-13' })
       return json(route, {
@@ -97,6 +109,10 @@ test('ChatGPT plan connects with a browser device code and saves a discovered mo
   await page.locator('select[name="subscription-model"]').selectOption('gpt-next')
   await expect(page.getByText('Model saved', { exact: true })).toBeVisible()
   expect(selectedModel).toBe('gpt-next')
+  await expect(page.getByText('No active AI permissions.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Grant permission', exact: true })).toBeVisible()
+  await expect(page.getByText('Permissions could not be loaded.', { exact: true })).toHaveCount(0)
+  expect(consentReads).toBeGreaterThanOrEqual(2)
   const disconnect = page.getByRole('button', { name: 'Disconnect ChatGPT', exact: true })
   await disconnect.click()
   await expect(page.getByRole('dialog')).toBeVisible()
