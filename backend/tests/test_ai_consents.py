@@ -1,9 +1,9 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.orm import Session
 
 import app.ai.connections as connection_module
@@ -17,7 +17,9 @@ from app.ai.consents_contracts import (
     AIConsentPut,
     ConsentDataUse,
 )
-from app.models import AIConsent, AIConsentRevocation, User
+from app.ai.subscription_credentials import SubscriptionCredentialStore
+from app.ai.subscription_device_contracts import SubscriptionGrant
+from app.models import AIConsent, AIConsentRevocation, AIProviderConnection, User
 from app.services.user_operation_lock import InactiveUserOperation
 from tests.test_ai_connections import KEY, login
 
@@ -351,3 +353,54 @@ def test_rest_auth_csrf_replay_privacy_and_no_decryption(
     assert client.delete(f"{PATH}/{identifier}", headers={"X-CSRF-Token": csrf}).status_code == 204
     assert client.delete(f"{PATH}/{identifier}", headers={"X-CSRF-Token": csrf}).status_code == 204
     assert client.get(f"{PATH}/{identifier}").json()["state"] == "revoked"
+
+
+def test_plan_connection_needs_ready_owner_bound_credential_for_explicit_consent(
+    db: Session, user: User,
+) -> None:
+    now = datetime.now(UTC)
+    connection_id = uuid4()
+    store = SubscriptionCredentialStore(db, owner=user)
+    store.create_draft(connection_id)
+    connection = ProviderConnectionService(db, owner=user).get(connection_id)
+    with pytest.raises(ConnectionProblem) as error:
+        AIConsentService(db, owner=user).put(uuid4(), AIConsentPut.model_validate({
+            **consent_payload(connection_id), "configuration_version": connection.configuration_version,
+        }))
+    assert error.value.code == "ai-consent-connection-disabled"
+    record = db.get(AIProviderConnection, (user.id, connection_id))
+    assert record is not None
+    record.enabled, record.model_id = True, "synthetic-plan-model"
+    db.commit()
+    with pytest.raises(ConnectionProblem) as error:
+        AIConsentService(db, owner=user).put(uuid4(), AIConsentPut.model_validate({
+            **consent_payload(connection_id), "configuration_version": record.configuration_version,
+        }))
+    assert error.value.code == "ai-consent-provider-unavailable"
+    record.enabled, record.model_id = False, None
+    db.commit()
+
+    store.save_verified(connection_id, SubscriptionGrant(
+        access_token=SecretStr("synthetic-plan-access"),
+        refresh_token=SecretStr("synthetic-plan-refresh"),
+        id_token=SecretStr("synthetic-plan-id"), token_type="Bearer", expires_in=3600,
+        scope="openid profile email offline_access api.connectors.read api.connectors.invoke",
+        client_id="app_EMoamEEZ73f0CkXaXp7hrann", subject="synthetic-subject",
+        workspace_id="synthetic-workspace", received_at=now, expires_at=now + timedelta(hours=1),
+    ))
+    db.refresh(record)
+    record.enabled, record.model_id = True, "synthetic-plan-model"
+    db.commit()
+    view, created = AIConsentService(db, owner=user).put(uuid4(), AIConsentPut.model_validate({
+        **consent_payload(connection_id), "configuration_version": record.configuration_version,
+    }))
+    assert created and view.state == "active" and view.provider_kind.value == "chatgpt_plan"
+
+    other = User(username="other-plan-consent-owner", password_hash="synthetic-only")
+    db.add(other)
+    db.commit()
+    with pytest.raises(ConnectionProblem) as error:
+        AIConsentService(db, owner=other).put(uuid4(), AIConsentPut.model_validate({
+            **consent_payload(connection_id), "configuration_version": record.configuration_version,
+        }))
+    assert error.value.status == 404

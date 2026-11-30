@@ -27,6 +27,12 @@ from app.ai.contracts import AIMessage, FinishReason, GenerationRequest, Provide
 from app.ai.generation import GENERATION_PROVIDERS, GenerationFailure, generate
 from app.ai.preferences import AISettingsService
 from app.ai.routing import AIRoutingService
+from app.ai.subscription_credentials import (
+    SubscriptionCredentialProblem,
+    SubscriptionCredentialStore,
+    _PrivateSubscriptionGrant,
+)
+from app.ai.subscription_readiness import subscription_credential_ready
 from app.database import SessionLocal, engine
 from app.expert.attachments import AttachmentService, attachment_view
 from app.expert.chat_contracts import (
@@ -58,6 +64,7 @@ from app.models import (
     ExpertRun,
     ExpertRunIdentity,
     ExpertRunProviderAttempt,
+    SubscriptionCredential,
     User,
 )
 from app.services.credential_crypto import CredentialEncryptionError, decrypt_credential
@@ -80,6 +87,37 @@ def _reject_json_constant(_value: str) -> None:
 
 def _purpose(mode: str) -> str:
     return "nutrition_check_in" if mode == "analysis" else "nutrition_chat"
+
+
+def _prepare_subscription_grant(
+    owner_id: UUID, connection_id: UUID,
+) -> _PrivateSubscriptionGrant:
+    """Get/refresh one owner-bound grant without holding a shared operation lock."""
+    try:
+        with SessionLocal() as db:
+            owner = db.get(User, owner_id, populate_existing=True)
+            if owner is None or not owner.is_active:
+                raise GenerationFailure("authorization_changed")
+            return SubscriptionCredentialStore(db, owner=owner).get_grant(connection_id)
+    except SubscriptionCredentialProblem:
+        raise GenerationFailure("credential_unavailable") from None
+
+
+def _grant_matches_current(
+    db: Session,
+    owner_id: UUID,
+    connection_id: UUID,
+    grant: _PrivateSubscriptionGrant | None,
+) -> bool:
+    if (
+        type(grant) is not _PrivateSubscriptionGrant
+        or grant.user_id != owner_id
+        or grant.connection_id != connection_id
+        or not subscription_credential_ready(db, owner_id, connection_id)
+    ):
+        return False
+    current = db.get(SubscriptionCredential, (owner_id, connection_id), populate_existing=True)
+    return current is not None and current.credential_version == grant.credential_version
 
 
 def _conversation_view(row: ExpertConversation) -> ConversationView:
@@ -300,12 +338,19 @@ class ExpertRunService:
                 connection=selected_connection,
                 preferences=preferences,
                 consent=consent,
-                attachments_available=bool(selected_connection and selected_connection.provider_kind in GENERATION_PROVIDERS),
+                attachments_available=bool(
+                    selected_connection
+                    and selected_connection.provider_kind in GENERATION_PROVIDERS
+                    and (selected_connection.provider_kind != ProviderKind.CHATGPT_PLAN
+                         or subscription_credential_ready(self.db, self.owner.id, selected_connection.id))
+                ),
                 generation_available=bool(
                     selected_connection
                     and selected_connection.enabled
                     and selected_connection.model_id
                     and selected_connection.provider_kind in GENERATION_PROVIDERS
+                    and (selected_connection.provider_kind != ProviderKind.CHATGPT_PLAN
+                         or subscription_credential_ready(self.db, self.owner.id, selected_connection.id))
                 ),
                 routing_configuration_version=routing.configuration_version,
                 fallback_candidates=tuple(fallback_candidates),
@@ -737,6 +782,7 @@ The opening text must not invent factual numbers unsupported by findings.
 def execute_run(owner_id: UUID, run_id: UUID) -> None:
     """Background worker: claim once, build, reauthorize, dispatch once, store."""
     try:
+        legacy_plan_connection_id: UUID | None = None
         with SessionLocal() as db, shared_user_operation(db, owner_id):
             owner = db.get(User, owner_id, populate_existing=True)
             row = db.scalar(
@@ -752,6 +798,10 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 db.commit()
                 return
             row.claimed_at = _now()
+            if row.routing_version is None and row.connection_id is not None:
+                connection = db.get(AIProviderConnection, (owner_id, row.connection_id), populate_existing=True)
+                if connection is not None and connection.provider_kind == ProviderKind.CHATGPT_PLAN:
+                    legacy_plan_connection_id = connection.id
             preferences = ExpertPreferencesService(db, owner=owner).get(_operation_locked=True)
             if preferences.configuration_version != row.preferences_version:
                 raise GenerationFailure("preferences_changed")
@@ -789,6 +839,10 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             anchor = prior.coverage_end.isoformat() if prior and prior.coverage_end else None
             language = owner.language
             db.commit()
+        legacy_subscription_grant = (
+            _prepare_subscription_grant(owner_id, legacy_plan_connection_id)
+            if legacy_plan_connection_id is not None else None
+        )
         # This snapshot session is closed before final dispatch or HTTP I/O.
         bind = (
             engine.execution_options(isolation_level="REPEATABLE READ")
@@ -923,6 +977,10 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             row.coverage_start, row.coverage_end = coverage_start, coverage_end
             routing_version = row.routing_version
             route_candidates = row.routing_snapshot or []
+            if row.routing_version is None and provider_kind == ProviderKind.CHATGPT_PLAN and not _grant_matches_current(
+                db, owner_id, target.id, legacy_subscription_grant,
+            ):
+                raise GenerationFailure("credential_unavailable")
             # Linearization point: all account/connection/preferences/consent
             # checks passed and this one request is committed for dispatch.
             if row.routing_version is None:
@@ -930,9 +988,16 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             db.commit()
         winning_position: int | None = None
         if routing_version is None:
-            result = generate(
-                provider_kind, base_url=base_url, key=key, request=request, timeout_seconds=timeout
-            )
+            if provider_kind == ProviderKind.CHATGPT_PLAN:
+                result = generate(
+                    provider_kind, base_url=base_url, key=key, request=request,
+                    timeout_seconds=timeout, subscription_grant=legacy_subscription_grant,
+                )
+            else:
+                result = generate(
+                    provider_kind, base_url=base_url, key=key, request=request,
+                    timeout_seconds=timeout,
+                )
         else:
             result = None
             fallback_started = time.monotonic()
@@ -942,6 +1007,14 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 if time.monotonic() - fallback_started >= 150:
                     raise GenerationFailure("provider_deadline")
                 position = int(candidate["position"])
+                candidate_kind = ProviderKind(candidate["provider_kind"])
+                candidate_connection_id = UUID(candidate["connection_id"])
+                if not candidate.get("consent_id"):
+                    subscription_grant = None
+                elif candidate_kind == ProviderKind.CHATGPT_PLAN:
+                    subscription_grant = _prepare_subscription_grant(owner_id, candidate_connection_id)
+                else:
+                    subscription_grant = None
                 attempt_key: SecretStr | None = None
                 with SessionLocal() as db, shared_user_operation(db, owner_id):
                     owner = db.get(User, owner_id, populate_existing=True)
@@ -1028,6 +1101,12 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         attempt.state, attempt.error_code, attempt.finished_at = "skipped", "consent_scope_changed", _now()
                         db.commit()
                         continue
+                    if candidate_kind == ProviderKind.CHATGPT_PLAN and not _grant_matches_current(
+                        db, owner_id, candidate_connection_id, subscription_grant,
+                    ):
+                        raise GenerationFailure("credential_unavailable")
+                    if time.monotonic() - fallback_started >= 150:
+                        raise GenerationFailure("provider_deadline")
                     credential = db.get(
                         AIProviderCredential, (owner_id, connection.id), populate_existing=True,
                     )
@@ -1041,13 +1120,20 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     attempt_timeout = connection.timeout_seconds
                 try:
                     remaining = max(1, int(150 - (time.monotonic() - fallback_started)))
-                    result = generate(
-                        ProviderKind(candidate["provider_kind"]),
-                        base_url=attempt_base_url,
-                        key=attempt_key,
-                        request=request.model_copy(update={"model_id": candidate["model_id"]}),
-                        timeout_seconds=min(attempt_timeout, remaining),
-                    )
+                    candidate_request = request.model_copy(update={"model_id": candidate["model_id"]})
+                    if candidate_kind == ProviderKind.CHATGPT_PLAN:
+                        result = generate(
+                            candidate_kind, base_url=attempt_base_url, key=attempt_key,
+                            request=candidate_request,
+                            timeout_seconds=min(attempt_timeout, remaining),
+                            subscription_grant=subscription_grant,
+                        )
+                    else:
+                        result = generate(
+                            candidate_kind, base_url=attempt_base_url, key=attempt_key,
+                            request=candidate_request,
+                            timeout_seconds=min(attempt_timeout, remaining),
+                        )
                     winning_position = position
                     key = attempt_key
                     provider_kind = ProviderKind(candidate["provider_kind"])

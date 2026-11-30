@@ -18,6 +18,10 @@ from app.ai.subscription_authorization_contracts import (
     SubscriptionAuthorizationView,
     SubscriptionStatus,
 )
+from app.ai.subscription_configuration import (
+    SubscriptionConfigurationPut,
+    SubscriptionConfigurationService,
+)
 from app.ai.subscription_credentials import SubscriptionCredentialProblem
 from app.ai.subscription_device import (
     SubscriptionDeviceAuthorizationService,
@@ -82,6 +86,29 @@ def get_connection(
 ) -> ProviderConnectionView:
     try:
         return ProviderConnectionService(db, owner=owner).get(connection_id)
+    except ConnectionProblem as exc:
+        _problem(exc)
+
+
+@router.put(
+    "/{connection_id}/subscription/configuration",
+    response_model=ProviderConnectionView,
+    operation_id="ai_put_subscription_configuration",
+    description=(
+        "Set the model and enabled state for an existing ChatGPT subscription connection using an expected configuration version. "
+        "Requires CSRF and a current successful model check that lists the selected model. Configuration neither sends health data nor grants consent."
+    ),
+)
+def put_subscription_configuration(
+    connection_id: UUID,
+    payload: SubscriptionConfigurationPut,
+    owner: Annotated[User, Depends(require_csrf_exclusive)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ProviderConnectionView:
+    try:
+        return SubscriptionConfigurationService(db, owner=owner).put(
+            connection_id, payload, _operation_locked=True,
+        )
     except ConnectionProblem as exc:
         _problem(exc)
 

@@ -65,9 +65,13 @@ class ProviderConnectionService:
         return self._db.get(AIProviderCredential, (self._owner.id, connection_id), populate_existing=True)
 
     def _view(self, record: AIProviderConnection) -> ProviderConnectionView:
-        present = self._db.scalar(select(AIProviderCredential.connection_id).where(
-            AIProviderCredential.user_id == self._owner.id, AIProviderCredential.connection_id == record.id,
-        )) is not None
+        if record.provider_kind == "chatgpt_plan":
+            subscription = self._db.get(SubscriptionCredential, (self._owner.id, record.id), populate_existing=True)
+            present = bool(subscription and subscription.state == "ready" and subscription.encrypted_tokens is not None)
+        else:
+            present = self._db.scalar(select(AIProviderCredential.connection_id).where(
+                AIProviderCredential.user_id == self._owner.id, AIProviderCredential.connection_id == record.id,
+            )) is not None
         return ProviderConnectionView(
             id=record.id, label=record.label, provider_kind=record.provider_kind,
             model_id=record.model_id, base_url=record.base_url, enabled=record.enabled,

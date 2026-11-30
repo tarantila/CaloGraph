@@ -15,6 +15,7 @@ from app.ai.routing_contracts import (
     AIRoutingPut,
     AIRoutingView,
 )
+from app.ai.subscription_readiness import subscription_credential_ready
 from app.models import (
     AIActiveConnection,
     AIProviderConnection,
@@ -32,12 +33,14 @@ class AIRoutingService:
     def __init__(self, db: Session, *, owner: User) -> None:
         self._db, self._owner = db, owner
 
-    @staticmethod
-    def _ready(connection: AIProviderConnection) -> bool:
+    def _ready(self, connection: AIProviderConnection) -> bool:
         return bool(
             connection.enabled
             and connection.model_id
             and connection.provider_kind in GENERATION_PROVIDERS
+            and (connection.provider_kind != "chatgpt_plan" or subscription_credential_ready(
+                self._db, self._owner.id, connection.id,
+            ))
         )
 
     def _current(self) -> tuple[AIRoutingConfiguration | None, list[tuple[UUID, bool]]]:

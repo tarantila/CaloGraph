@@ -20,8 +20,10 @@ from app.ai.contracts import (
     ProviderUsage,
 )
 from app.ai.outbound import MAX_MEDIA_PROVIDER_REQUEST_BYTES, OutboundError, fetch_provider_json
+from app.ai.subscription_credentials import _PrivateSubscriptionGrant
+from app.ai.subscription_generation import SubscriptionGenerationFailure, generate_subscription
 
-GENERATION_PROVIDERS = frozenset({"openai_api", "anthropic", "gemini", "local", "gateway"})
+GENERATION_PROVIDERS = frozenset({"openai_api", "chatgpt_plan", "anthropic", "gemini", "local", "gateway"})
 
 
 class GenerationFailure(ValueError):
@@ -87,10 +89,20 @@ def generate(
     key: SecretStr | None,
     request: GenerationRequest,
     timeout_seconds: int,
+    subscription_grant: _PrivateSubscriptionGrant | None = None,
 ) -> GenerationResult:
     """Call one selected provider once; caller owns final authorization."""
     if kind not in GENERATION_PROVIDERS:
         raise GenerationFailure("unsupported_provider")
+    if kind == ProviderKind.CHATGPT_PLAN:
+        if base_url is not None or key is not None or subscription_grant is None:
+            raise GenerationFailure("credential_unavailable")
+        try:
+            return generate_subscription(subscription_grant, request, min(timeout_seconds, 60))
+        except SubscriptionGenerationFailure as exc:
+            raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
+    if subscription_grant is not None:
+        raise GenerationFailure("credential_unavailable")
     secret = key.get_secret_value() if key else None
     if (
         kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI}
@@ -225,7 +237,14 @@ async def generate_async(
     key: SecretStr | None,
     request: GenerationRequest,
     timeout_seconds: int,
+    subscription_grant: _PrivateSubscriptionGrant | None = None,
 ) -> GenerationResult:
+    if subscription_grant is None:
+        return await asyncio.to_thread(
+            generate, kind, base_url=base_url, key=key, request=request,
+            timeout_seconds=timeout_seconds,
+        )
     return await asyncio.to_thread(
-        generate, kind, base_url=base_url, key=key, request=request, timeout_seconds=timeout_seconds
+        generate, kind, base_url=base_url, key=key, request=request,
+        timeout_seconds=timeout_seconds, subscription_grant=subscription_grant,
     )

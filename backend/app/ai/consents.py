@@ -26,6 +26,7 @@ from app.ai.consents_contracts import (
     ConsentHistory,
 )
 from app.ai.contracts import ProviderKind
+from app.ai.subscription_readiness import subscription_credential_ready
 from app.models import AIConsent, AIConsentRevocation, AIProviderConnection, User
 from app.services.user_operation_lock import (
     exclusive_user_lifecycle_operation,
@@ -128,10 +129,13 @@ class AIConsentService:
                     "ai-consent-connection-disabled", 422,
                     "Für diese Einwilligung muss eine aktivierte Modellverbindung gewählt sein.",
                 )
-            if connection.provider_kind == ProviderKind.CHATGPT_PLAN:
+            if (
+                connection.provider_kind == ProviderKind.CHATGPT_PLAN
+                and not subscription_credential_ready(self._db, self._owner.id, connection.id)
+            ):
                 raise ConnectionProblem(
                     "ai-consent-provider-unavailable", 422,
-                    "Dieser Anmeldeweg ist noch nicht verfügbar.",
+                    "Für diese Verbindung ist kein verwendbarer Kontozugang gespeichert.",
                 )
             if connection.configuration_version != payload.configuration_version:
                 raise ConnectionProblem(

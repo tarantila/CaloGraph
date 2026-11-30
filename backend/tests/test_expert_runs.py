@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -19,11 +20,15 @@ from app.ai.contracts import FinishReason, GenerationResult
 from app.ai.preferences import AISettingsPut, AISettingsService
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
+from app.ai.subscription_credentials import SubscriptionCredentialStore
+from app.ai.subscription_device_contracts import SubscriptionGrant
 from app.database import SessionLocal
 from app.expert.chat_contracts import ConversationPut, RunPut
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.models import (
+    AIConsent,
+    AIProviderConnection,
     ExpertConversation,
     ExpertConversationIdentity,
     ExpertRun,
@@ -94,6 +99,72 @@ def _queued(db: Session, owner: User, *, mode: str = "chat") -> tuple[object, Ru
     result, created = runs.ExpertRunService(db, owner=owner).put_run(conversation_id, identifier, payload)
     assert created and result.state == "queued"
     return (conversation_id, identifier, payload)
+
+
+def _plan_connection(
+    db: Session, owner: User, *, model: str = "synthetic-plan-model", expires_in: int = 3600,
+):
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    connection_id = uuid4()
+    store = SubscriptionCredentialStore(db, owner=owner)
+    store.create_draft(connection_id)
+    store.save_verified(connection_id, SubscriptionGrant(
+        access_token=SecretStr("synthetic-plan-access"),
+        refresh_token=SecretStr("synthetic-plan-refresh"),
+        id_token=SecretStr("synthetic-plan-id"), token_type="Bearer", expires_in=expires_in,
+        scope="openid profile email offline_access api.connectors.read api.connectors.invoke",
+        client_id="app_EMoamEEZ73f0CkXaXp7hrann", subject="synthetic-subject",
+        workspace_id="synthetic-workspace", received_at=now, expires_at=now + timedelta(seconds=expires_in),
+    ))
+    connection = db.get(AIProviderConnection, (owner.id, connection_id))
+    assert connection is not None
+    connection.enabled, connection.model_id = True, model
+    db.commit()
+    return connection
+
+
+def _queue_for_connection(
+    db: Session, owner: User, connection, *, route_version: int | None = None, mode: str = "chat",
+):
+    from app.ai.consents import AIConsentService
+    from app.ai.consents_contracts import CONSENT_POLICY_VERSION, AIConsentPut, ConsentHistory
+
+    preferences = ExpertPreferencesService(db, owner=owner).get()
+    if route_version is None:
+        AISettingsService(db, owner=owner).put(AISettingsPut(
+            active_connection_id=connection.id,
+            configuration_version=connection.configuration_version,
+        ))
+    purpose = "nutrition_check_in" if mode == "analysis" else "nutrition_chat"
+    consent_id = db.scalar(select(AIConsent.id).where(
+        AIConsent.user_id == owner.id,
+        AIConsent.connection_id == connection.id,
+        AIConsent.configuration_version == connection.configuration_version,
+        AIConsent.purpose == purpose,
+    ))
+    if consent_id is None:
+        consent, _ = AIConsentService(db, owner=owner).put(uuid4(), AIConsentPut(
+            connection_id=connection.id, configuration_version=connection.configuration_version,
+            purpose=purpose, data_domains=preferences.data_domains,
+            include_meal_names=preferences.include_meal_names,
+            history=ConsentHistory(mode="all_available", start=None, end=None),
+            policy_version=CONSENT_POLICY_VERSION,
+        ))
+        consent_id = consent.id
+    conversation_id = uuid4()
+    service = runs.ExpertRunService(db, owner=owner)
+    service.put_conversation(conversation_id, ConversationPut(mode=mode))
+    payload = RunPut(
+        kind=mode, message="Summarize my history", connection_id=connection.id,
+        connection_version=connection.configuration_version,
+        preferences_version=preferences.configuration_version, consent_id=consent_id,
+        routing_configuration_version=route_version,
+    )
+    run_id = uuid4()
+    service.put_run(conversation_id, run_id, payload)
+    return run_id
 
 
 def test_setup_reuses_document_grants_for_text_and_never_widens_text_grants(
@@ -344,6 +415,233 @@ def test_execute_run_dispatches_after_context_transaction_closes(db: Session, us
     result = runs.ExpertRunService(db, owner=user).get_run(identifier)
     assert result.state == "succeeded" and result.answer is not None
     assert result.coverage_end == date(2026, 1, 2)
+
+
+@pytest.mark.parametrize("mode", ["chat", "analysis"])
+def test_legacy_subscription_dispatch_uses_rotated_owner_connection_grant_once(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from app.ai import subscription_credentials
+    from app.ai.subscription_credentials import _PrivateSubscriptionGrant
+    from app.ai.subscription_device_contracts import RefreshedSubscriptionGrant
+
+    connection = _plan_connection(db, user, expires_in=60)
+    run_id = _queue_for_connection(db, user, connection, mode=mode)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    refreshes: list[str] = []
+    now = datetime.now(UTC)
+
+    def refresh(grant):
+        refreshes.append(grant.access_token.get_secret_value())
+        return RefreshedSubscriptionGrant(
+            access_token=SecretStr("synthetic-rotated-plan-access"),
+            refresh_token=SecretStr("synthetic-rotated-plan-refresh"),
+            id_token=SecretStr("synthetic-rotated-plan-id"), token_type="Bearer", expires_in=3600,
+            scope=grant.scope, client_id=grant.client_id, subject=grant.subject,
+            workspace_id=grant.workspace_id, received_at=now, expires_at=now + timedelta(hours=1),
+        )
+
+    monkeypatch.setattr(subscription_credentials, "refresh_tokens", refresh)
+    sent: list[_PrivateSubscriptionGrant] = []
+
+    def generate(kind, **kwargs):
+        grant = kwargs["subscription_grant"]
+        assert kind.value == "chatgpt_plan"
+        assert type(grant) is _PrivateSubscriptionGrant
+        assert grant.user_id == user.id and grant.connection_id == connection.id
+        assert grant.credential_version == 3
+        assert grant.grant.access_token.get_secret_value() == "synthetic-rotated-plan-access"
+        sent.append(grant)
+        return _success()
+
+    monkeypatch.setattr(runs, "generate", generate)
+    runs.execute_run(user.id, run_id)
+    runs.execute_run(user.id, run_id)
+    assert len(refreshes) == 1 and len(sent) == 1
+    assert refreshes == ["synthetic-plan-access"]
+    stored = db.get(ExpertRun, (user.id, run_id))
+    assert stored is not None and stored.state == "succeeded"
+    assert "synthetic-rotated-plan-access" not in json.dumps(stored.context)
+
+
+def test_prepared_subscription_grant_is_rejected_if_credential_changes_before_dispatch(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models import SubscriptionCredential
+
+    connection = _plan_connection(db, user)
+    run_id = _queue_for_connection(db, user, connection)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    prepare = runs._prepare_subscription_grant
+
+    def prepare_then_disconnect(owner_id, connection_id):
+        grant = prepare(owner_id, connection_id)
+        credential = db.get(SubscriptionCredential, (owner_id, connection_id))
+        assert credential is not None
+        credential.state, credential.encrypted_tokens, credential.expires_at = "disconnected", None, None
+        credential.credential_version += 1
+        db.commit()
+        return grant
+
+    monkeypatch.setattr(runs, "_prepare_subscription_grant", prepare_then_disconnect)
+    sent = []
+    monkeypatch.setattr(runs, "generate", lambda *_args, **_kwargs: sent.append(True))
+    runs.execute_run(user.id, run_id)
+    result = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert result.state == "failed" and result.error_code == "authorization_changed"
+    assert sent == []
+
+
+@pytest.mark.parametrize(("plan_primary", "fallback_safe", "expected_calls"), [
+    (True, True, 2), (False, True, 2), (True, False, 1), (False, False, 1),
+])
+def test_subscription_fallback_uses_each_connections_grant_only_after_safe_failure(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    plan_primary: bool, fallback_safe: bool, expected_calls: int,
+) -> None:
+    from app.ai.contracts import ProviderKind
+    from app.ai.generation import GenerationFailure
+    from app.ai.subscription_credentials import _PrivateSubscriptionGrant
+
+    plan = _plan_connection(db, user)
+    api, _ = ProviderConnectionService(db, owner=user).put(
+        uuid4(), ProviderConnectionPut(
+            label="Synthetic API backup", provider_kind="openai_api", model_id="synthetic-model",
+            enabled=True, api_key=KEY,
+        ),
+    )
+    primary, backup = (plan, api) if plan_primary else (api, plan)
+    preferences = ExpertPreferencesService(db, owner=user).get()
+    for connection in (primary, backup):
+        AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+            connection_id=connection.id, configuration_version=connection.configuration_version,
+            purpose="nutrition_chat", data_domains=preferences.data_domains,
+            include_meal_names=preferences.include_meal_names,
+            history=ConsentHistory(mode="all_available", start=None, end=None),
+            policy_version=CONSENT_POLICY_VERSION,
+        ))
+    routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=(
+            AIRoutingEntryPut(connection_id=primary.id, enabled=True),
+            AIRoutingEntryPut(connection_id=backup.id, enabled=True),
+        ),
+    ))
+    run_id = _queue_for_connection(db, user, primary, route_version=routed.configuration_version)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    calls: list[tuple[ProviderKind, object]] = []
+
+    def generate(kind, **kwargs):
+        calls.append((kind, kwargs.get("subscription_grant")))
+        if len(calls) == 1:
+            raise GenerationFailure("http_error", fallback_safe=fallback_safe, status=503 if fallback_safe else None)
+        return _success()
+
+    monkeypatch.setattr(runs, "generate", generate)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state in {"failed", "succeeded"}, f"{outcome.state}: {outcome.error_code} {outcome.provider_attempts}"
+    assert len(calls) == expected_calls, f"{outcome.state}: {outcome.error_code} {outcome.provider_attempts}"
+    if expected_calls == 2:
+        assert calls[0][0] == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.OPENAI_API)
+        assert calls[1][0] == (ProviderKind.OPENAI_API if plan_primary else ProviderKind.CHATGPT_PLAN)
+        assert (type(calls[0][1]) is _PrivateSubscriptionGrant) is plan_primary
+        assert (type(calls[1][1]) is _PrivateSubscriptionGrant) is not plan_primary
+        if not plan_primary:
+            assert calls[1][1].connection_id == plan.id
+    else:
+        assert all(kind == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.OPENAI_API) for kind, _grant in calls)
+
+
+def test_plan_fallback_without_its_own_consent_is_never_prepared_or_sent(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai.generation import GenerationFailure
+
+    _conversation, _api_payload, api = _prepare(db, user)
+    plan = _plan_connection(db, user)
+    routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=(
+            AIRoutingEntryPut(connection_id=api.id, enabled=True),
+            AIRoutingEntryPut(connection_id=plan.id, enabled=True),
+        ),
+    ))
+    run_id = _queue_for_connection(db, user, api, route_version=routed.configuration_version)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    prepared: list[bool] = []
+    monkeypatch.setattr(runs, "_prepare_subscription_grant", lambda *_args: prepared.append(True))
+    calls: list[str] = []
+
+    def generate(kind, **_kwargs):
+        calls.append(kind.value)
+        raise GenerationFailure("http_error", fallback_safe=True, status=503)
+
+    monkeypatch.setattr(runs, "generate", generate)
+    runs.execute_run(user.id, run_id)
+    result = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert calls == ["openai_api"] and prepared == []
+    assert result.state == "failed"
+    assert [attempt.state for attempt in result.provider_attempts] == ["failed", "skipped"]
+
+
+def test_missing_plan_consent_does_not_block_a_later_authorized_provider(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai.generation import GenerationFailure
+
+    _conversation, _payload, primary = _prepare(db, user)
+    plan = _plan_connection(db, user)
+    final_key = "synthetic-final-provider-key"
+    final, _ = ProviderConnectionService(db, owner=user).put(uuid4(), ProviderConnectionPut(
+        label="Synthetic final provider", provider_kind="anthropic", model_id="synthetic-model",
+        enabled=True, api_key=final_key,
+    ))
+    preferences = ExpertPreferencesService(db, owner=user).get()
+    AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+        connection_id=final.id, configuration_version=final.configuration_version,
+        purpose="nutrition_chat", data_domains=preferences.data_domains,
+        include_meal_names=preferences.include_meal_names,
+        history=ConsentHistory(mode="all_available", start=None, end=None),
+        policy_version=CONSENT_POLICY_VERSION,
+    ))
+    route = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, plan, final)),
+    ))
+    run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
+    monkeypatch.setattr(runs, "ContextBuilder", lambda *_a, **_k: SimpleNamespace(build=lambda _p: _context()))
+    monkeypatch.setattr(runs, "_prepare_subscription_grant", lambda *_a: pytest.fail("no plan permission"))
+    calls = []
+
+    def generate(kind, **kwargs):
+        calls.append(kind.value)
+        assert "subscription_grant" not in kwargs
+        if len(calls) == 1:
+            assert kwargs["key"].get_secret_value() == KEY
+            raise GenerationFailure("unavailable", fallback_safe=True, status=503)
+        assert kind.value == "anthropic" and kwargs["key"].get_secret_value() == final_key
+        return _success()
+
+    monkeypatch.setattr(runs, "generate", generate)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == "succeeded" and outcome.answer is not None
+    assert calls == ["openai_api", "anthropic"]
+    assert [attempt.state for attempt in outcome.provider_attempts] == ["failed", "skipped", "succeeded"]
+    assert outcome.provider_attempts[1].error_code == "consent_missing"
 
 
 @pytest.mark.parametrize(("fallback_safe", "backup_consent_purpose", "expected_calls", "expected_state"), [

@@ -351,6 +351,12 @@ export type SubscriptionAuthorizationView = {
   verification_uri?: "https://auth.openai.com/codex/device" | null
 }
 
+export type SubscriptionConfigurationPut = {
+  configuration_version: number
+  model_id?: string | null
+  enabled: boolean
+}
+
 export type SubscriptionStatus = {
   state: "not_connected" | "ready" | "refresh_claimed" | "refresh_unconfirmed" | "reauth_required" | "revocation_pending" | "revocation_unconfirmed" | "disconnected"
   credential_version: number
