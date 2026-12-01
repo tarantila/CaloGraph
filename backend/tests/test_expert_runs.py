@@ -16,7 +16,7 @@ from app.ai.connections import ProviderConnectionService
 from app.ai.connections_contracts import ProviderConnectionPut
 from app.ai.consents import AIConsentService
 from app.ai.consents_contracts import CONSENT_POLICY_VERSION, AIConsentPut, ConsentHistory
-from app.ai.contracts import FinishReason, GenerationResult
+from app.ai.contracts import FinishReason, GenerationResult, ProviderKind
 from app.ai.preferences import AISettingsPut, AISettingsService
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
@@ -91,6 +91,19 @@ def _success(content: str | None = None) -> GenerationResult:
         }]}),
         model_id="synthetic-model", finish_reason=FinishReason.SUCCESS,
     )
+
+
+def _mock_native_tool_loop(monkeypatch: pytest.MonkeyPatch, generate_fn) -> None:
+    """Keep legacy dispatch contract tests independent of the native adapter."""
+    def run(grant, request, **kwargs):
+        kwargs["authorize_send"](())
+        return generate_fn(
+            ProviderKind.CHATGPT_PLAN,
+            subscription_grant=grant,
+            request=request,
+        ), frozenset()
+
+    monkeypatch.setattr(runs, "execute_subscription_tool_turns", run)
 
 
 def _queued(db: Session, owner: User, *, mode: str = "chat") -> tuple[object, RunPut, object]:
@@ -458,6 +471,7 @@ def test_legacy_subscription_dispatch_uses_rotated_owner_connection_grant_once(
         return _success()
 
     monkeypatch.setattr(runs, "generate", generate)
+    _mock_native_tool_loop(monkeypatch, generate)
     runs.execute_run(user.id, run_id)
     runs.execute_run(user.id, run_id)
     assert len(refreshes) == 1 and len(sent) == 1
@@ -547,6 +561,7 @@ def test_subscription_fallback_uses_each_connections_grant_only_after_safe_failu
         return _success()
 
     monkeypatch.setattr(runs, "generate", generate)
+    _mock_native_tool_loop(monkeypatch, generate)
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state in {"failed", "succeeded"}, f"{outcome.state}: {outcome.error_code} {outcome.provider_attempts}"

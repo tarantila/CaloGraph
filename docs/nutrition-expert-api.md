@@ -26,8 +26,9 @@ single allowlisted `get_nutrition_days` read. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and nutrition preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor
-is not wired to a model run or provider adapter: providers still receive no
-executable tools, and it adds no REST route, MCP runtime, or public schema.
+is used by the bounded ChatGPT-plan run loop when nutrition is enabled. It
+adds no REST route, MCP runtime, or public schema and exposes no arbitrary
+execution, SQL, file-system or network capability.
 
 ## Internal whole-history context
 
@@ -123,11 +124,20 @@ Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
 executor exist internally. The experimental subscription adapter can make one
 native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
-allowlisted executor and reauthorize each subsequent send separately. This
-adapter does not execute tools, implement a loop, retry or fall back, or establish
-live compatibility with the experimental plan endpoint. No run service or
-provider capability claim uses this transport. Streaming run events remain
-unimplemented. Data permissions have the separate contracts described below.
+allowlisted executor and reauthorize each subsequent send separately. For
+ChatGPT-plan chat and analysis runs with the nutrition domain enabled, the run
+service uses this transport with only `get_nutrition_days`. Opaque provider
+continuation stays in memory; successful authorized read snapshots are retained
+in the existing account-local run context. The service checks the original
+connection, consent, preferences, route, account and
+credential generation before each provider send. The loop allows at most three
+tool rounds and twelve calls, with bounded output and a 150-second overall
+deadline. Tool failures expose only static error codes. A failure after a tool
+round has advanced cannot fall back to another provider. Nutrition-excluded
+requests retain one-shot generation; other providers do not receive tools. This
+experimental path does not establish general provider tool capability or live
+compatibility guarantees. Streaming run events remain unimplemented. Data
+permissions have the separate contracts described below.
 
 Each completed tool round retains a bounded private continuation tied to its
 account, connection, credential generation and model. Stateless follow-up sends
@@ -136,8 +146,11 @@ tool-result strings. Resumable reasoning requires encrypted content; it is never
 rendered as an answer. Missing results, conflicting stream items, reused native
 item/call IDs and mismatched continuation bindings fail closed before a follow-up
 send. Final text and tool-call continuation are mutually exclusive. All request
-fields are checked for private grant values before serialization. Existing
-one-shot generation remains separate and sends no tool declarations.
+fields are checked for private grant values before serialization. Successful
+tool pages use run-local evidence IDs so repeated live reads remain distinct;
+final findings are validated against the context, attachment and actually
+returned tool evidence IDs. Existing one-shot generation remains separate and
+sends no tool declarations.
 
 ## Provider connection settings
 
@@ -516,8 +529,10 @@ Revision `0064` adds optional per-run route snapshots and durable one-time
 provider attempts; downgrade is refused while opt-in routing snapshots or attempts
 remain.
 
-The model receives bounded untrusted data and no executable tools. Responses must
-match the closed `ExpertAnswer` schema and reference known evidence for findings.
+The model receives bounded untrusted data. Eligible ChatGPT-plan runs may request
+the single allowlisted canonical nutrition read; other providers remain one-shot.
+Final responses must match the closed `ExpertAnswer` schema and reference known
+context, document or run-local tool evidence for findings.
 Invalid responses and credential echoes fail without storing provider error bodies.
 
 ### Private document and image attachments
