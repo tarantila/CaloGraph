@@ -564,4 +564,3 @@ def test_nutrition_excluded_subscription_uses_one_shot_without_tool_hint(db, use
     runs.execute_run(user.id, run_id)
     assert sends == [True]
     assert runs.ExpertRunService(db, owner=user).get_run(run_id).state == "succeeded"
-
