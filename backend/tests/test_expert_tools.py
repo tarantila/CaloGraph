@@ -1,0 +1,345 @@
+import json
+import warnings
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy.orm import Session
+
+import app.expert.tools as expert_tools
+from app.analytics.nutrition_analysis import AnalysisNutritionReadError
+from app.analytics.provider_selection import NutritionProviderNotReady, NutritionProviderUnavailable
+from app.expert.contracts import NutritionDaysPage, NutritionDaysQuery
+from app.expert.preferences import ExpertPreferencesService
+from app.expert.preferences_contracts import ExpertPreferencesPut
+from app.expert.service import NutritionExpertReader
+from app.expert.tools import (
+    MAX_TOOL_RESPONSE_BYTES,
+    NutritionExpertToolExecutor,
+    ToolFailure,
+    ToolSuccess,
+    tool_catalog,
+)
+from app.models import User
+from app.services.analysis_demo import seed_analysis_demo
+from app.services.user_operation_lock import exclusive_user_lifecycle_operation
+
+TODAY = date(2026, 11, 12)
+
+
+@pytest.fixture
+def demo(db: Session, user: User) -> User:
+    del user
+    owner_id = seed_analysis_demo(db, password="synthetic-expert-test-password", today=TODAY)
+    owner = db.get(User, owner_id)
+    assert owner is not None
+    return owner
+
+
+def call(arguments: str, *, call_id: str = "call-1", name: str = "get_nutrition_days"):
+    from app.ai.contracts import AIToolCall
+
+    return AIToolCall(call_id=call_id, name=name, arguments_json=arguments)
+
+
+def arguments(**overrides: object) -> str:
+    values: dict[str, object] = {
+        "start": (TODAY - timedelta(days=1)).isoformat(),
+        "end": TODAY.isoformat(),
+    }
+    values.update(overrides)
+    return json.dumps(values, separators=(",", ":"))
+
+
+def test_catalog_is_derived_from_the_canonical_query_schema() -> None:
+    catalog = tool_catalog()
+    assert len(catalog) == 1
+    assert catalog[0].name == "get_nutrition_days"
+    assert catalog[0].parameters == NutritionDaysQuery.model_json_schema()
+
+
+def test_executor_returns_the_canonical_reader_page(db: Session, demo: User) -> None:
+    query = NutritionDaysQuery(start=TODAY - timedelta(days=91), end=TODAY - timedelta(days=90))
+    expected = NutritionExpertReader(db, owner=demo).get_nutrition_days(query)
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments(
+        start=query.start.isoformat(), end=query.end.isoformat(),
+    )))
+    assert isinstance(result, ToolSuccess)
+    assert result.payload == expected
+    assert result.payload.timezone == demo.timezone
+    assert result.payload.days[0].provider_key is None
+    assert result.payload.days[0].values.protein_g is None
+
+
+def test_executor_rechecks_owner_activity_and_timezone(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    stale_owner = User(id=demo.id, username="stale-owner", timezone="UTC", is_active=True)
+    executor = NutritionExpertToolExecutor(db, owner=stale_owner)
+    page = NutritionExpertReader(db, owner=demo).get_nutrition_days(
+        NutritionDaysQuery(start=TODAY - timedelta(days=91), end=TODAY - timedelta(days=90)),
+    )
+    observed_timezones: list[str] = []
+
+    def read_with_fresh_owner(reader: NutritionExpertReader, query: NutritionDaysQuery):
+        observed_timezones.append(reader._owner.timezone)
+        return page
+
+    monkeypatch.setattr(NutritionExpertReader, "get_nutrition_days", read_with_fresh_owner)
+    demo.timezone = "Pacific/Auckland"
+    db.commit()
+    result = executor.execute(call(arguments(
+        start=(TODAY - timedelta(days=91)).isoformat(),
+        end=(TODAY - timedelta(days=90)).isoformat(),
+    )))
+    assert isinstance(result, ToolSuccess)
+    assert observed_timezones == ["Pacific/Auckland"]
+
+    demo.is_active = False
+    demo.deactivated_at = datetime(2026, 11, 12, tzinfo=UTC)
+    db.commit()
+    result = executor.execute(call(arguments(
+        start=(TODAY - timedelta(days=91)).isoformat(),
+        end=(TODAY - timedelta(days=90)).isoformat(),
+    )))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "account_inactive"
+    assert observed_timezones == ["Pacific/Auckland"]
+    assert stale_owner.is_active is True and stale_owner.timezone == "UTC"
+
+
+def test_populated_pages_preserve_canonical_values_evidence_and_cursor(db: Session, demo: User) -> None:
+    query = NutritionDaysQuery(start=TODAY - timedelta(days=35), end=TODAY)
+    executor = NutritionExpertToolExecutor(db, owner=demo)
+    reader = NutritionExpertReader(db, owner=demo)
+    first = executor.execute(call(query.model_dump_json()))
+    assert isinstance(first, ToolSuccess)
+    assert first.payload == reader.get_nutrition_days(query)
+    assert len(first.payload.days) == 31
+    assert first.payload.evidence
+    assert any(day.provider_key is not None for day in first.payload.days)
+    assert first.payload.next_after is not None
+    encoded = json.loads(first.model_dump_json())
+    assert all(isinstance(item["value"], str) for item in encoded["payload"]["evidence"])
+
+    following = query.model_copy(update={"after": first.payload.next_after})
+    second = executor.execute(call(following.model_dump_json()))
+    assert isinstance(second, ToolSuccess)
+    assert second.payload == reader.get_nutrition_days(following)
+    assert second.payload.next_after is None
+    assert set(day.date for day in first.payload.days).isdisjoint(day.date for day in second.payload.days)
+
+
+@pytest.mark.parametrize("administrator", [False, True])
+def test_another_owner_or_administrator_cannot_read_the_demo_history(
+    db: Session, user: User, demo: User, administrator: bool,
+) -> None:
+    user.is_admin = administrator
+    db.commit()
+    own = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments()))
+    assert isinstance(own, ToolSuccess) and own.payload.evidence
+    other = NutritionExpertToolExecutor(db, owner=user).execute(call(arguments()))
+    assert isinstance(other, ToolFailure)
+    assert other.error_code == "provider_unavailable"
+
+
+def test_result_serialization_preserves_zero_null_precision_and_provenance(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A typed reader stub isolates the wrapper's serialization from resolution,
+    # which is separately covered by the real-reader parity and canonical tests.
+    page = NutritionDaysPage.model_validate({
+        "start": TODAY, "end": TODAY, "timezone": user.timezone, "next_after": None,
+        "days": [{"date": TODAY, "provider_key": "synthetic-provider", "values": {
+            "dietary_energy_kcal": Decimal("612.345679"), "protein_g": Decimal("0.000"),
+            "carbohydrates_g": None, "fat_g": None, "fiber_g": None, "sugar_g": None,
+            "saturated_fat_g": None,
+        }}],
+        "evidence": [{
+            "id": f"nutrition:{TODAY.isoformat()}:{metric}", "date": TODAY,
+            "provider_key": "synthetic-provider", "metric": metric, "value": value, "unit": unit,
+        } for metric, value, unit in (
+            ("dietary_energy_kcal", Decimal("612.345679"), "kcal"),
+            ("protein_g", Decimal("0.000"), "g"),
+        )],
+    })
+    monkeypatch.setattr(NutritionExpertReader, "get_nutrition_days", lambda *_args, **_kwargs: page)
+    result = NutritionExpertToolExecutor(db, owner=user).execute(call(arguments(
+        start=TODAY.isoformat(), end=TODAY.isoformat(),
+    )))
+    assert isinstance(result, ToolSuccess) and result.payload == page
+    payload = json.loads(result.model_dump_json())["payload"]
+    assert payload["days"][0]["provider_key"] == "synthetic-provider"
+    assert payload["days"][0]["values"]["protein_g"] == "0.000"
+    assert payload["days"][0]["values"]["fiber_g"] is None
+    assert payload["days"][0]["values"]["dietary_energy_kcal"] == "612.345679"
+    assert {item["metric"]: item["value"] for item in payload["evidence"]} == {
+        "protein_g": "0.000", "dietary_energy_kcal": "612.345679",
+    }
+
+
+@pytest.mark.parametrize("field", ["call_id", "name", "arguments_json"])
+def test_forged_wrong_type_fields_never_emit_payload_warnings(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, field: str,
+) -> None:
+    from app.ai.contracts import AIToolCall
+
+    monkeypatch.setattr(
+        expert_tools, "NutritionExpertReader",
+        lambda *args, **kwargs: pytest.fail("invalid envelope reached reader"),
+    )
+    marker = "synthetic-private-nutrition-marker"
+    forged = AIToolCall.model_construct(**{
+        "call_id": "call-1", "name": "get_nutrition_days", "arguments_json": arguments(),
+        field: {"private": marker},
+    })
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        result = NutritionExpertToolExecutor(db, owner=user).execute(forged)
+    assert isinstance(result, ToolFailure) and result.error_code == "invalid_arguments"
+    assert not captured
+    assert marker not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("stage", ["construction", "serialization"])
+def test_result_encoding_failures_do_not_escape_or_expose_data(
+    db: Session, demo: User, monkeypatch: pytest.MonkeyPatch, stage: str,
+) -> None:
+    page = NutritionExpertReader(db, owner=demo).get_nutrition_days(
+        NutritionDaysQuery(start=TODAY, end=TODAY),
+    )
+    marker = "synthetic-private-encoding-marker"
+    monkeypatch.setattr(
+        NutritionExpertReader, "get_nutrition_days",
+        lambda *_args, **_kwargs: page if stage == "serialization" else {"private": marker},
+    )
+    if stage == "serialization":
+        def fail_serialization(*_args, **_kwargs):
+            raise RuntimeError(marker)
+        monkeypatch.setattr(ToolSuccess, "model_dump_json", fail_serialization)
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments()))
+    assert isinstance(result, ToolFailure) and result.error_code == "internal_error"
+    assert marker not in result.model_dump_json()
+
+
+def test_disabled_nutrition_preference_blocks_reader(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    ExpertPreferencesService(db, owner=demo).put(ExpertPreferencesPut(
+        data_domains=("weight",), include_meal_names=False,
+    ))
+    monkeypatch.setattr(
+        expert_tools, "NutritionExpertReader",
+        lambda *args, **kwargs: pytest.fail("disabled nutrition reached reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments(
+        start=(TODAY - timedelta(days=91)).isoformat(),
+        end=(TODAY - timedelta(days=90)).isoformat(),
+    )))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "nutrition_disabled"
+
+
+def test_busy_account_operation_is_a_static_failure(db: Session, demo: User) -> None:
+    with exclusive_user_lifecycle_operation(db, demo.id):
+        result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments()))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "busy"
+
+
+@pytest.mark.parametrize("payload", [
+    '{"start":"2026-11-11","start":"2026-11-10","end":"2026-11-12"}',
+    '{"start":"2026-11-11","end":"2026-11-12","page_size":true}',
+    '{"start":"2026-11-11","end":"2026-11-12","user_id":"other"}',
+    '{"start":"2026-11-11","end":"2026-11-12","source":"apple_health"}',
+    '{"start":"2026-11-11","end":"2026-11-12","sql":"select *"}',
+    '{"start":"2026-11-11","end":"2026-11-12","url":"https://example.test"}',
+    '{"start":"2026-11-11","end":"2026-11-12","page_size":"2"}',
+    '{"start":"2026-11-11","end":"2026-11-12","unused":null}',
+    '["2026-11-11","2026-11-12"]',
+    '{"start":NaN,"end":"2026-11-12"}',
+    '{"start":"2026-11-11","end":"2026-11-12","nested":' + "[" * 20 + "0" + "]" * 20 + "}",
+])
+def test_malformed_or_caller_controlled_arguments_never_reach_reader(
+    db: Session, demo: User, monkeypatch: pytest.MonkeyPatch, payload: str,
+) -> None:
+    monkeypatch.setattr(
+        expert_tools, "NutritionExpertReader",
+        lambda *args, **kwargs: pytest.fail("invalid arguments reached reader"),
+    )
+    from app.ai.contracts import AIToolCall
+
+    forged = AIToolCall.model_construct(call_id="call-1", name="get_nutrition_days", arguments_json=payload)
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(forged)
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "invalid_arguments"
+
+
+def test_forged_envelopes_are_revalidated_before_reader(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ai.contracts import AIToolCall
+
+    forged = call(arguments()).model_copy(update={"arguments_json": "x" * 4_097})
+    constructed = AIToolCall.model_construct(
+        call_id="call-2", name="get_nutrition_days", arguments_json=arguments(user_id="other"),
+    )
+    monkeypatch.setattr(
+        expert_tools, "NutritionExpertReader",
+        lambda *args, **kwargs: pytest.fail("forged envelope reached reader"),
+    )
+    executor = NutritionExpertToolExecutor(db, owner=demo)
+    for envelope in (forged, constructed):
+        result = executor.execute(envelope)
+        assert isinstance(result, ToolFailure)
+        assert result.error_code == "invalid_arguments"
+
+
+def test_provider_failures_and_unexpected_errors_are_redacted(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args, **kwargs):
+        raise RuntimeError("credential=synthetic-secret-provider-payload")
+
+    monkeypatch.setattr(expert_tools.NutritionExpertReader, "get_nutrition_days", fail)
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments()))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "internal_error"
+    assert "synthetic-secret-provider-payload" not in repr(result)
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    (NutritionProviderUnavailable, "provider_unavailable"),
+    (NutritionProviderNotReady, "provider_not_ready"),
+    (AnalysisNutritionReadError, "provider_not_ready"),
+])
+def test_known_reader_failures_map_to_static_codes(
+    db: Session, demo: User, monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception], code: str,
+) -> None:
+    def fail(*args, **kwargs):
+        raise error("sensitive source details")
+
+    monkeypatch.setattr(NutritionExpertReader, "get_nutrition_days", fail)
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments()))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == code
+    assert "sensitive source details" not in repr(result)
+
+
+def test_oversized_result_returns_no_partial_payload(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    ordinary = NutritionExpertReader(db, owner=demo).get_nutrition_days(
+        NutritionDaysQuery(start=TODAY, end=TODAY),
+    )
+    oversized = ordinary.model_copy(update={"timezone": "x" * MAX_TOOL_RESPONSE_BYTES})
+    monkeypatch.setattr(
+        expert_tools.NutritionExpertReader, "get_nutrition_days", lambda *args, **kwargs: oversized,
+    )
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call(arguments(
+        start=TODAY.isoformat(), end=TODAY.isoformat(),
+    )))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "response_too_large"
+    assert not hasattr(result, "payload")
+
+
+def test_unknown_tool_fails_without_reading(db: Session, demo: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        expert_tools, "NutritionExpertReader",
+        lambda *args, **kwargs: pytest.fail("unknown tool reached reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(call("{}", name="run_sql"))
+    assert isinstance(result, ToolFailure)
+    assert result.error_code == "unknown_tool"

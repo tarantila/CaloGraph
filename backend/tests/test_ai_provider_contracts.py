@@ -5,6 +5,8 @@ from pydantic import ValidationError
 
 from app.ai.contracts import (
     AIMessage,
+    AIToolCall,
+    AIToolDefinition,
     FinishReason,
     GenerationRequest,
     GenerationResult,
@@ -121,3 +123,25 @@ def test_model_info_preserves_provider_kind_and_explicit_unknown_schema_support(
 
     assert model.provider is ProviderKind.CHATGPT_PLAN
     assert model.capabilities.schema_mode is SchemaMode.UNKNOWN
+
+
+def test_tool_envelopes_are_closed_bounded_and_hide_untrusted_arguments() -> None:
+    definition = AIToolDefinition(
+        name="get_nutrition_days", description="Read bounded account-local data.",
+        parameters={"type": "object", "properties": {}},
+    )
+    assert definition.name == "get_nutrition_days"
+    with pytest.raises(ValidationError):
+        AIToolDefinition(name="Get-Nutrition", description="x", parameters={})
+    with pytest.raises(ValidationError):
+        AIToolDefinition(name="valid_name", description="x", parameters={}, extra=True)
+
+    secret_arguments = '{"start":"2026-01-01","end":"2026-01-01"}'
+    call = AIToolCall(call_id="call-1", name="get_nutrition_days", arguments_json=secret_arguments)
+    assert secret_arguments not in repr(call)
+    with pytest.raises(ValidationError):
+        AIToolCall(
+            call_id="call-1", name="get_nutrition_days", arguments_json="é" * 2_049,
+        )
+    with pytest.raises(ValidationError):
+        AIToolCall(call_id="call-1", name="get_nutrition_days", arguments_json="{}", ignored="x")
