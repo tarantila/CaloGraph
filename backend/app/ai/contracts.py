@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
 
 
 class ProviderKind(StrEnum):
@@ -120,6 +130,81 @@ class GenerationResult(_Contract):
     model_id: str = Field(min_length=1, max_length=200)
     usage: ProviderUsage | None = None
     finish_reason: FinishReason
+
+
+class AIToolDefinition(_Contract):
+    """Provider-neutral description of a bounded internal tool."""
+
+    name: Annotated[str, StringConstraints(
+        min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$",
+    )]
+    description: str = Field(min_length=1, max_length=512)
+    parameters: dict[str, JsonValue] = Field(repr=False)
+
+    @field_validator("parameters")
+    @classmethod
+    def bounded_parameters(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        try:
+            encoded = json.dumps(
+                value, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+            ).encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError) as exc:
+            raise ValueError("tool parameters must be bounded JSON metadata") from exc
+        if len(encoded) > 8_192 or _json_depth(value) > 16:
+            raise ValueError("tool parameters exceed the bounded schema limit")
+        return value
+
+
+class AIToolCall(_Contract):
+    """Untrusted provider tool-call envelope; arguments are never shown in repr."""
+
+    call_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    name: Annotated[str, StringConstraints(
+        min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$",
+    )]
+    arguments_json: str = Field(repr=False)
+
+    @field_validator("arguments_json")
+    @classmethod
+    def bounded_arguments(cls, value: str) -> str:
+        try:
+            encoded_size = len(value.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise ValueError("tool arguments must be valid UTF-8") from exc
+        if encoded_size > 4_096:
+            raise ValueError("tool arguments exceed the byte limit")
+        if _json_depth(value) > 16:
+            raise ValueError("tool arguments exceed the nesting limit")
+        return value
+
+
+def _json_depth(value: object) -> int:
+    """Return structural nesting without recursing over untrusted input."""
+    if isinstance(value, str):
+        depth = maximum = 0
+        in_string = escaped = False
+        for character in value:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    in_string = False
+                continue
+            if character == '"':
+                in_string = True
+            elif character in "[{":
+                depth += 1
+                maximum = max(maximum, depth)
+            elif character in "]}":
+                depth -= 1
+        return maximum
+    if isinstance(value, dict):
+        return max((1 + _json_depth(item) for item in value.values()), default=1)
+    if isinstance(value, list):
+        return max((1 + _json_depth(item) for item in value), default=1)
+    return 0
 
 
 class AIProvider(Protocol):

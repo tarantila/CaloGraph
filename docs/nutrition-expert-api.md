@@ -21,6 +21,14 @@ present evidence. Conflicts fail the read instead of returning a partial page.
 The read excludes meal names and profile information, and skips meal-detail
 loading entirely. It never imports, projects, or changes nutrition evidence.
 
+`app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
+single allowlisted `get_nutrition_days` read. Its provider-neutral call/result
+contracts validate untrusted JSON, bind the owner at construction, recheck the
+active account and nutrition preference under the shared account-operation lock,
+and return the same bounded canonical page or a static error code. This executor
+is not wired to a model run or provider adapter: providers still receive no
+executable tools, and it adds no REST route, MCP runtime, or public schema.
+
 ## Internal whole-history context
 
 `app.expert.context.ContextBuilder` is an owner-bound database reader. It accepts
@@ -109,10 +117,13 @@ distinct provider kinds. Merely listing a kind does not claim an implemented
 or available adapter.
 
 `FakeProvider` is dependency-injected for tests only. It is not registered in
-the API, performs no network I/O, and does not retain prompts. The current
-protocol supports one-shot generation and discovery; native tool definitions and
-streaming run events require their own typed contracts before those features are
-exposed. Data permissions have the separate contracts described below.
+the API, performs no network I/O, and does not retain prompts. Provider dispatch
+currently supports one-shot generation and discovery.
+Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
+executor now exist internally, but there is no provider tool-call loop, no native
+tool capability claim, and no tool execution from a model run. Streaming run
+events remain unimplemented. Data permissions have the separate contracts
+described below.
 
 ## Provider connection settings
 
