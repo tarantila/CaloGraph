@@ -156,7 +156,9 @@ def _validated_grant(grant: _PrivateSubscriptionGrant) -> tuple[str, str, tuple[
     return inner.workspace_id, access_token, values
 
 
-def _terminal(events: object, private_values: tuple[str, ...]) -> dict[str, Any]:
+def _terminal(
+    events: object, private_values: tuple[str, ...], *, strict_output: bool = False,
+) -> dict[str, Any]:
     if not hasattr(events, "__iter__"):
         raise ValueError
     response_id: str | None = None
@@ -239,7 +241,9 @@ def _terminal(events: object, private_values: tuple[str, ...]) -> dict[str, Any]
                 type(index) is not int or index != len(completed_items)
                 or not isinstance(item, dict)
                 or (item.get("status") != "completed" and not (
-                    item.get("type") == "reasoning" and "status" not in item
+                    item.get("type") == "reasoning" and (
+                        "status" not in item or (strict_output and item["status"] is None)
+                    )
                 ))
             ):
                 raise ValueError
@@ -262,6 +266,15 @@ def _terminal(events: object, private_values: tuple[str, ...]) -> dict[str, Any]
                 response = {**response, "output": completed_items}
             elif not isinstance(output, list):
                 raise ValueError
+            if strict_output:
+                output = response["output"]
+                if output[:len(completed_items)] != completed_items:
+                    raise ValueError
+                for index in observed_indices:
+                    if index >= len(output) or not isinstance(output[index], dict):
+                        raise ValueError
+                    if index in observed_ids and output[index].get("id") != observed_ids[index]:
+                        raise ValueError
             return response
         if not kind.startswith("response."):
             raise ValueError
