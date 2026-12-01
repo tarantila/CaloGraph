@@ -120,10 +120,24 @@ or available adapter.
 the API, performs no network I/O, and does not retain prompts. Provider dispatch
 currently supports one-shot generation and discovery.
 Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
-executor now exist internally, but there is no provider tool-call loop, no native
-tool capability claim, and no tool execution from a model run. Streaming run
-events remain unimplemented. Data permissions have the separate contracts
-described below.
+executor exist internally. The experimental subscription adapter can make one
+native function-call send and return either a final answer or bounded calls with
+private continuation state. A later caller must execute calls through the
+allowlisted executor and reauthorize each subsequent send separately. This
+adapter does not execute tools, implement a loop, retry or fall back, or establish
+live compatibility with the experimental plan endpoint. No run service or
+provider capability claim uses this transport. Streaming run events remain
+unimplemented. Data permissions have the separate contracts described below.
+
+Each completed tool round retains a bounded private continuation tied to its
+account, connection, credential generation and model. Stateless follow-up sends
+replay validated reasoning/function-call items in order, followed by correlated
+tool-result strings. Resumable reasoning requires encrypted content; it is never
+rendered as an answer. Missing results, conflicting stream items, reused native
+item/call IDs and mismatched continuation bindings fail closed before a follow-up
+send. Final text and tool-call continuation are mutually exclusive. All request
+fields are checked for private grant values before serialization. Existing
+one-shot generation remains separate and sends no tool declarations.
 
 ## Provider connection settings
 

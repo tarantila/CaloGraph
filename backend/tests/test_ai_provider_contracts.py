@@ -5,8 +5,11 @@ from pydantic import ValidationError
 
 from app.ai.contracts import (
     AIMessage,
+    AIProviderState,
     AIToolCall,
     AIToolDefinition,
+    AIToolExchange,
+    AIToolOutput,
     FinishReason,
     GenerationRequest,
     GenerationResult,
@@ -17,6 +20,8 @@ from app.ai.contracts import (
     ProviderKind,
     ProviderUsage,
     SchemaMode,
+    ToolTurnRequest,
+    ToolTurnResult,
 )
 from app.ai.fake import FakeProvider
 
@@ -145,3 +150,66 @@ def test_tool_envelopes_are_closed_bounded_and_hide_untrusted_arguments() -> Non
         )
     with pytest.raises(ValidationError):
         AIToolCall(call_id="call-1", name="get_nutrition_days", arguments_json="{}", ignored="x")
+
+
+def test_tool_turn_contracts_correlate_outputs_and_keep_provider_state_private() -> None:
+    tool = AIToolDefinition(name="get_nutrition_days", description="Read days.", parameters={"type": "object"})
+    call = AIToolCall(call_id="call-1", name=tool.name, arguments_json="{}")
+    output = AIToolOutput(call_id="call-1", content="synthetic result")
+    state = AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id="model-x", payload_json='{"items":[]}')
+    exchange = AIToolExchange(calls=(call,), outputs=(output,), state=state)
+    assert "synthetic result" not in repr(output)
+    assert "items" not in repr(state)
+
+    with pytest.raises(ValidationError):
+        AIToolExchange(calls=(call,), outputs=(AIToolOutput(call_id="wrong", content="x"),), state=state)
+    with pytest.raises(ValidationError):
+        ToolTurnRequest(request=request(), tools=(tool, tool))
+    with pytest.raises(ValidationError):
+        ToolTurnRequest(request=request(), tools=(tool,), exchanges=(exchange, exchange))
+    with pytest.raises(ValidationError):
+        ToolTurnResult(model_id="model-x", calls=(call,))
+
+
+def test_tool_turn_final_and_continuation_are_mutually_exclusive() -> None:
+    final = result("answer")
+    call = AIToolCall(call_id="one", name="get_nutrition_days", arguments_json="{}")
+    state = AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id="fake-model", payload_json="{}")
+    for fields in (
+        {"final": final, "calls": (call,)}, {"final": final, "provider_state": state},
+        {"final": final, "calls": (call,), "provider_state": state},
+        {"provider_state": state}, {},
+    ):
+        with pytest.raises(ValidationError):
+            ToolTurnResult(model_id="fake-model", **fields)
+    assert ToolTurnResult(model_id="fake-model", final=final).final == final
+    assert ToolTurnResult(model_id="fake-model", calls=(call,), provider_state=state).calls == (call,)
+
+
+def test_tool_round_byte_and_aggregate_limits() -> None:
+    call = AIToolCall(call_id="one", name="get_nutrition_days", arguments_json="{}")
+    tool = AIToolDefinition(name=call.name, description="Read days", parameters={})
+    output = AIToolOutput(call_id="one", content="é" * 32768)
+    state = AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id="fake-model", payload_json='{"opaque":"' + "x" * 48000 + '"}')
+    assert len(output.content.encode()) == 65536
+    with pytest.raises(ValidationError):
+        AIToolOutput(call_id="one", content=output.content + "x")
+    with pytest.raises(ValidationError):
+        AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id="fake-model", payload_json="é" * 32769)
+    with pytest.raises(ValidationError):
+        AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id="fake-model", payload_json="[" * 17 + "0" + "]" * 17)
+    exchanges = tuple(
+        AIToolExchange(
+            calls=(call.model_copy(update={"call_id": str(index)}),),
+            outputs=(output.model_copy(update={"call_id": str(index)}),), state=state,
+        ) for index in range(3)
+    )
+    with pytest.raises(ValidationError):
+        ToolTurnRequest(request=request(), tools=(tool,), exchanges=tuple(
+            exchange.model_copy(update={"state": state.model_copy(update={"payload_json": "{}"})})
+            for exchange in exchanges
+        ))
+    # State has an independent aggregate cap even with small tool results.
+    exchanges = tuple(exchange.model_copy(update={"outputs": (AIToolOutput(call_id=str(index), content="ok"),)}) for index, exchange in enumerate(exchanges))
+    with pytest.raises(ValidationError):
+        ToolTurnRequest(request=request(), tools=(tool,), exchanges=exchanges)

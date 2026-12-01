@@ -178,6 +178,109 @@ class AIToolCall(_Contract):
         return value
 
 
+class AIToolOutput(_Contract):
+    """One bounded result correlated to a preceding model tool call."""
+
+    call_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    content: str = Field(max_length=65_536, repr=False)
+    is_error: bool = False
+
+    @field_validator("content")
+    @classmethod
+    def bounded_content(cls, value: str) -> str:
+        try:
+            if len(value.encode("utf-8")) > 65_536:
+                raise ValueError("tool output exceeds the byte limit")
+        except UnicodeEncodeError as exc:
+            raise ValueError("tool output must be valid UTF-8") from exc
+        return value
+
+
+class AIProviderState(_Contract):
+    """Private opaque adapter continuation; never suitable for user display."""
+
+    provider: ProviderKind
+    model_id: str = Field(min_length=1, max_length=200)
+    payload_json: str = Field(min_length=1, max_length=65_536, repr=False)
+
+    @field_validator("payload_json")
+    @classmethod
+    def bounded_payload(cls, value: str) -> str:
+        try:
+            if len(value.encode("utf-8")) > 65_536 or _json_depth(value) > 16:
+                raise ValueError("provider state exceeds its bounds")
+        except UnicodeEncodeError as exc:
+            raise ValueError("provider state must be valid UTF-8") from exc
+        return value
+
+
+class AIToolExchange(_Contract):
+    """A completed tool-call round, with results in call order."""
+
+    calls: tuple[AIToolCall, ...] = Field(min_length=1, max_length=4)
+    outputs: tuple[AIToolOutput, ...] = Field(min_length=1, max_length=4)
+    state: AIProviderState
+
+    @model_validator(mode="after")
+    def correlated_outputs(self) -> AIToolExchange:
+        call_ids = tuple(call.call_id for call in self.calls)
+        output_ids = tuple(output.call_id for output in self.outputs)
+        if len(set(call_ids)) != len(call_ids) or output_ids != call_ids:
+            raise ValueError("tool outputs must match the ordered call IDs")
+        return self
+
+
+class ToolTurnRequest(_Contract):
+    """One provider send with zero or more completed prior rounds."""
+
+    request: GenerationRequest
+    tools: tuple[AIToolDefinition, ...] = Field(min_length=1, max_length=8)
+    exchanges: tuple[AIToolExchange, ...] = Field(default=(), max_length=4)
+
+    @model_validator(mode="after")
+    def bounded_tool_rounds(self) -> ToolTurnRequest:
+        names = tuple(tool.name for tool in self.tools)
+        if len(set(names)) != len(names):
+            raise ValueError("tool names must be unique")
+        call_ids = [call.call_id for exchange in self.exchanges for call in exchange.calls]
+        if len(set(call_ids)) != len(call_ids):
+            raise ValueError("tool call IDs must be unique across rounds")
+        output_bytes = sum(len(output.content.encode("utf-8")) for e in self.exchanges for output in e.outputs)
+        state_bytes = sum(len(e.state.payload_json.encode("utf-8")) for e in self.exchanges)
+        if output_bytes > 131_072 or state_bytes > 131_072:
+            raise ValueError("tool-turn aggregate limit exceeded")
+        allowed = set(names)
+        for exchange in self.exchanges:
+            if any(call.name not in allowed for call in exchange.calls):
+                raise ValueError("tool call name was not offered")
+        return self
+
+
+class ToolTurnResult(_Contract):
+    """Exactly one completed answer or one bounded batch of provider calls."""
+
+    model_id: str = Field(min_length=1, max_length=200)
+    usage: ProviderUsage | None = None
+    final: GenerationResult | None = None
+    calls: tuple[AIToolCall, ...] = Field(default=(), max_length=4)
+    provider_state: AIProviderState | None = None
+
+    @model_validator(mode="after")
+    def exclusive_outcome(self) -> ToolTurnResult:
+        if self.final is not None:
+            if self.calls or self.provider_state is not None:
+                raise ValueError("a final answer cannot include tool continuation")
+        elif not self.calls or self.provider_state is None:
+            raise ValueError("tool turn must contain exactly one outcome")
+        if self.final is not None and self.final.model_id != self.model_id:
+            raise ValueError("final model does not match the turn")
+        if self.provider_state is not None and self.provider_state.model_id != self.model_id:
+            raise ValueError("continuation model does not match the turn")
+        if len({call.call_id for call in self.calls}) != len(self.calls):
+            raise ValueError("tool call IDs must be unique")
+        return self
+
+
 def _json_depth(value: object) -> int:
     """Return structural nesting without recursing over untrusted input."""
     if isinstance(value, str):
