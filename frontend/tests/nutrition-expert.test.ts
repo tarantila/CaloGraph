@@ -371,6 +371,26 @@ describe('Nutrition Expert chat', () => {
     expect(writes()).toHaveLength(0)
     expect(apiMock.mock.calls.some(([path]) => path.includes('nutrition-days'))).toBe(false)
   })
+  it('renders bold assistant emphasis safely across every prose field', async () => {
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    turns = [{
+      ...savedRun('formatted-run', { kind: 'chat', message: 'A formatting check', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
+      answer: {
+        text: '**Energy and protein**\n\nSafe <img src=x onerror=alert(1)>; \\*\\*literal\\*\\*; unmatched **marker',
+        findings: [{ kind: 'observation', text: '**Observation** stays readable', evidence_ids: [] }],
+        limitations: ['**Limitations** stay readable'],
+        follow_up: ['**Clarification** stays ordinary prose'],
+      },
+    }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    expect(wrapper.get('.answer-text strong').text()).toBe('Energy and protein')
+    expect(wrapper.get('.answer-text').text()).toContain('**literal**')
+    expect(wrapper.get('.answer-text').text()).toContain('unmatched **marker')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('.expert-finding strong').text()).toBe('Observation')
+    expect(wrapper.get('.answer-limitations strong').text()).toBe('Limitations')
+    expect(wrapper.get('.legacy-follow-up strong').text()).toBe('Clarification')
+  })
   it('formats assistant attachment references with known filenames or a generic label only', async () => {
     const earlierId = '11111111-1111-4111-8111-111111111111'
     const currentId = '22222222-2222-4222-8222-222222222222'
