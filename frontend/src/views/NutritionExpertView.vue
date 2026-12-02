@@ -561,7 +561,11 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ turn.model_id }}</span></span>
               <p v-if="turn.provider_attempts?.some(item => item.state === 'succeeded' && item.position > 0)" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${turn.provider_kind}`) }) }}</p>
               <template v-if="turn.answer"><p class="answer-text">{{ displayAssistantText(turn.answer.text) }}</p><section v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding"><h3>{{ t(`expertChat.findings.${finding.kind}`) }}</h3><p>{{ displayAssistantText(finding.text) }}</p><details v-if="finding.evidence_ids.length"><summary>{{ t('expertChat.evidence') }}</summary><ul><li v-for="id in finding.evidence_ids" :key="id">{{ evidenceLabel(id) }}</li></ul></details></section><aside v-if="turn.answer.limitations?.length" class="answer-limitations"><h3>{{ t('expertChat.limitations') }}</h3><ul><li v-for="item in turn.answer.limitations" :key="item">{{ displayAssistantText(item) }}</li></ul></aside><div v-if="turn.answer.follow_up?.length" class="follow-ups"><button v-for="question in turn.answer.follow_up" :key="question" type="button" :disabled="busy || !!active" @click="draft = displayAssistantText(question)">{{ displayAssistantText(question) }}</button></div></template>
-              <p v-else :role="['queued', 'running'].includes(turn.state) ? 'status' : undefined">{{ t(`expertChat.states.${turn.state}`) }}</p>
+              <div v-else-if="['queued', 'running'].includes(turn.state)" class="typing-indicator" role="status">
+                <span class="sr-only">{{ t(`expertChat.states.${turn.state}`) }}</span>
+                <span class="typing-dots" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="typing-dot" /></span>
+              </div>
+              <p v-else>{{ t(`expertChat.states.${turn.state}`) }}</p>
               <p v-if="safeFailure(turn)" class="expert-subtle run-failure-reason">{{ safeFailure(turn) }}</p>
               <button v-if="['failed', 'interrupted', 'cancelled'].includes(turn.state)" class="button secondary" type="button" :disabled="busy || !!active || !!submission" @click="reuseTurn(turn)">{{ t('expertChat.reuseTurn') }}</button>
             </div></div>
@@ -652,7 +656,22 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .expert-finding details, .answer-limitations { font-size: .8rem; color: var(--muted-strong); line-height: 1.6; }
 .answer-limitations { border-inline-start: 2px solid var(--border); padding-inline-start: 1rem; margin-top: 1rem; }
 .follow-ups { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
-.follow-ups button { color: var(--accent); border: 1px solid var(--border); border-radius: .5rem; background: transparent; padding: .5rem .7rem; text-align: start; font: inherit; font-size: .8rem; cursor: pointer; }
+.follow-ups button { min-width: 0; max-width: 100%; color: var(--ink); border: 1px solid var(--border-strong); border-radius: .5rem; background: var(--surface-soft); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
+.follow-ups button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
+.follow-ups button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.follow-ups button:disabled { color: var(--muted-strong); cursor: not-allowed; }
+.typing-indicator { display: flex; align-items: center; min-height: 2rem; margin-top: .35rem; }
+.typing-dots { display: inline-flex; align-items: center; gap: .3rem; padding: .35rem .1rem; }
+.typing-dot { width: .4rem; height: .4rem; border-radius: 50%; background: var(--muted-strong); animation: expert-typing 1.2s ease-in-out infinite; }
+.typing-dot:nth-child(2) { animation-delay: .15s; }
+.typing-dot:nth-child(3) { animation-delay: .3s; }
+@keyframes expert-typing {
+  0%, 60%, 100% { opacity: .5; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-.2rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing-dot { animation: none; }
+}
 .chat-composer { flex-shrink: 0; margin: .5rem 0 0; border: 1px solid var(--border); border-radius: .8rem; padding: .45rem .55rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "attachments attachments" "input toolbar" "status status"; align-items: end; gap: .3rem .45rem; background: var(--control-bg); }
 .chat-composer.file-drag-active { border-color: var(--accent); background: var(--accent-soft); }
 .file-drop-hint { grid-column: 1 / -1; margin: 0; padding: .45rem .6rem; border: 1px dashed var(--accent); border-radius: .5rem; color: var(--accent); font-size: .8rem; text-align: center; }

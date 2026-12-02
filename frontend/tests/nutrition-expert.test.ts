@@ -315,9 +315,12 @@ describe('Nutrition Expert chat', () => {
       await wrapper.get('form').trigger('submit'); await flushPromises()
       await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Opening question')
+      expect(wrapper.get('.typing-indicator[role="status"] .sr-only').text()).toBe('Preparing your data …')
+      expect(wrapper.get('.typing-dots').attributes('aria-hidden')).toBe('true')
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Protein intake over time')
       expect(wrapper.get('.answer-text').text()).toBe('Synthetic completed answer')
+      expect(wrapper.find('.typing-indicator').exists()).toBe(false)
       expect(delivered).toHaveLength(1)
     } finally {
       wrapper.unmount()
