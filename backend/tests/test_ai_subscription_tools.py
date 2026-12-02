@@ -22,6 +22,7 @@ from app.ai.contracts import (
     AIToolOutput,
     GenerationRequest,
     ProviderKind,
+    ResponseSchema,
     ToolTurnRequest,
 )
 from app.ai.outbound import OutboundError
@@ -43,10 +44,14 @@ def _grant() -> _PrivateSubscriptionGrant:
     return _PrivateSubscriptionGrant(SubscriptionGrant(**raw), uuid4(), uuid4(), 3)
 
 
-def _request(exchanges: tuple[AIToolExchange, ...] = ()) -> ToolTurnRequest:
+def _request(
+    exchanges: tuple[AIToolExchange, ...] = (),
+    response_schema: ResponseSchema | None = None,
+) -> ToolTurnRequest:
     request = GenerationRequest(
         system_instruction="Use the supplied tool when needed.",
         messages=(AIMessage(role="user", content="synthetic question"),), model_id="model-x",
+        response_schema=response_schema,
     )
     tools = (AIToolDefinition(
         name="get_nutrition_days", description="Read canonical days.",
@@ -266,11 +271,15 @@ def test_ordered_multiple_rounds_normalize_commentary_metadata_and_nullable_reas
         _stream([_final_item()], usage={"input_tokens": 0}),
     ], sent)
     grant = _grant()
-    first = adapter.generate_subscription_turn(grant, _request(), 15)
+    descriptor = ResponseSchema(name="expert_answer", json_schema={
+        "type": "object", "properties": {"text": {"type": "string"}},
+        "required": ["text"], "additionalProperties": False,
+    })
+    first = adapter.generate_subscription_turn(grant, _request(response_schema=descriptor), 15)
     one = AIToolExchange(calls=first.calls, outputs=(AIToolOutput(call_id="call-1", content="one"),), state=first.provider_state)
-    second = adapter.generate_subscription_turn(grant, _request((one,)), 15)
+    second = adapter.generate_subscription_turn(grant, _request((one,), descriptor), 15)
     two = AIToolExchange(calls=second.calls, outputs=(AIToolOutput(call_id="call-2", content="two"),), state=second.provider_state)
-    final = adapter.generate_subscription_turn(grant, _request((one, two)), 15)
+    final = adapter.generate_subscription_turn(grant, _request((one, two), descriptor), 15)
     assert final.final is not None and final.final.content == "synthetic final"
     assert final.usage.input_tokens == 0 and final.usage.output_tokens is None
     assert sent[2]["input"][1:] == [
@@ -281,7 +290,27 @@ def test_ordered_multiple_rounds_normalize_commentary_metadata_and_nullable_reas
     ]
     assert sent[0]["store"] is False and sent[0]["stream"] is True
     assert sent[0]["parallel_tool_calls"] is False
+    expected_format = {
+        "type": "json_schema", "name": "expert_answer", "strict": True,
+        "schema": descriptor.json_schema,
+    }
+    assert sent[0]["text"] == sent[1]["text"] == sent[2]["text"] == {"format": expected_format}
     assert "previous_response_id" not in sent[2]
+
+
+def test_native_schema_private_values_and_forged_schema_fail_before_io(monkeypatch) -> None:
+    grant = _grant()
+    monkeypatch.setattr(adapter, "fetch_chatgpt_subscription_events", lambda *_a, **_kw: pytest.fail("must reject before I/O"))
+    private_schema = ResponseSchema(name="expert_answer", json_schema={
+        "type": "object", "description": "synthetic-access",
+    })
+    with pytest.raises(SubscriptionGenerationFailure) as error:
+        adapter.generate_subscription_turn(grant, _request(response_schema=private_schema), 15)
+    assert error.value.code == "invalid_request"
+    forged = ResponseSchema.model_construct(name="expert_answer", json_schema={"x": "x" * 16_385})
+    with pytest.raises(SubscriptionGenerationFailure) as error:
+        adapter.generate_subscription_turn(grant, _request(response_schema=forged), 15)
+    assert error.value.code == "invalid_request"
 
 
 @pytest.mark.parametrize("reasoning", [

@@ -152,6 +152,16 @@ final findings are validated against the context, attachment and actually
 returned tool evidence IDs. Existing one-shot generation remains separate and
 sends no tool declarations.
 
+ChatGPT-plan Nutrition Expert runs attach a private, bounded JSON Schema response
+format derived from the internal `ExpertAnswer` contract to both one-shot and
+native-tool requests. The transport copy removes schema defaults, marks every
+object property required and closes objects; the public answer model and OpenAPI
+schema are unchanged. Other provider requests do not receive this descriptor.
+Returned text still passes the normal `ExpertAnswer` and evidence validation;
+refusals, incomplete responses and malformed JSON fail closed without an
+automatic repair or resend. This remains an experimental subscription transport
+and does not establish compatibility guarantees for its endpoint.
+
 ## Provider connection settings
 
 `app.ai.connections.ProviderConnectionService` manages account-bound configuration

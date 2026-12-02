@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { PhChatCircleText, PhChartLineUp, PhArrowUp, PhStop, PhPlus, PhPaperclip, PhMicrophone, PhX, PhTrash, PhUser } from '@phosphor-icons/vue'
-import { api, ApiError } from '../api'
+import { api, ApiError, ApiTransportError } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useDictation } from '../composables/useDictation'
 import { useAuthStore } from '../stores/auth'
@@ -138,19 +138,38 @@ async function refreshConversationMetadata(id: string): Promise<void> {
   } catch { /* The persisted conversation can still be reopened later. */ }
 }
 async function scrollToLatest(token = generation): Promise<void> { await nextTick(); if (current(token)) transcript.value?.scrollTo?.({ top: transcript.value.scrollHeight, behavior: 'smooth' }) }
-function poll(turn: RunView): void {
+const MAX_POLL_RETRIES = 8
+function poll(turn: RunView, retries = 0): void {
   stopPolling()
   if (!['queued', 'running'].includes(turn.state)) return
   const token = generation
+  const activeLocally = (): boolean => {
+    const currentTurn = turns.value.find(item => item.id === turn.id)
+    return Boolean(currentTurn && ['queued', 'running'].includes(currentTurn.state))
+  }
+  const delay = retries === 0 ? 700 : Math.min(500 * (2 ** (retries - 1)), 4_000)
   timer = setTimeout(async () => {
+    if (!current(token) || !activeLocally()) return
     try {
       const fresh = await api<RunView>(`/expert/runs/${turn.id}`)
-      if (!sessionCurrent() || token !== generation) return
+      if (!current(token) || !activeLocally()) return
       mergeTurn(fresh); poll(fresh)
       if (fresh.state === 'succeeded') await refreshConversationMetadata(fresh.conversation_id)
       if (fresh.answer) await scrollToLatest(token)
-    } catch { if (sessionCurrent() && token === generation) error.value = t('expertChat.pollFailed') }
-  }, 700)
+    } catch (failure) {
+      if (!current(token) || !activeLocally()) return
+      const transient = failure instanceof ApiTransportError
+        || (failure instanceof ApiError && (
+          [502, 503, 504].includes(failure.status)
+          || (failure.status === 409 && failure.problemType === 'urn:calograph:problem:user-operation-busy')
+        ))
+      if (transient && retries < MAX_POLL_RETRIES) {
+        poll(turn, retries + 1)
+        return
+      }
+      error.value = t('expertChat.pollFailed')
+    }
+  }, delay)
 }
 async function refreshSetup(mode: Mode, token = generation): Promise<ExpertSetup> {
   const value = await api<ExpertSetup>(`/expert/setup?mode=${mode}&include_attachments=${requiresDocuments.value}`)

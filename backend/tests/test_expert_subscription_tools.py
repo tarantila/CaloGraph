@@ -29,6 +29,7 @@ from app.ai.generation import GenerationFailure
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
 from app.ai.subscription_generation import SubscriptionGenerationFailure
+from app.expert.chat_contracts import AnswerFinding, ExpertAnswer
 from app.expert.contracts import (
     NutritionDay,
     NutritionDaysPage,
@@ -42,6 +43,59 @@ from app.models import AIProviderConnection, ExpertRun, SubscriptionCredential, 
 from tests.test_ai_connections import KEY
 from tests.test_ai_subscription_tools import _grant
 from tests.test_expert_runs import _context, _plan_connection, _queue_for_connection, _success
+
+
+def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> None:
+    public = ExpertAnswer.model_json_schema()
+    schema = runs._expert_response_schema()
+
+    def assert_closed(value):
+        if isinstance(value, dict):
+            assert "default" not in value
+            if value.get("type") == "object" or isinstance(value.get("properties"), dict):
+                assert value["required"] == list(value.get("properties", {}))
+                assert value["additionalProperties"] is False
+            for child in value.values():
+                assert_closed(child)
+        elif isinstance(value, list):
+            for child in value:
+                assert_closed(child)
+
+    assert_closed(schema)
+    assert public == ExpertAnswer.model_json_schema()
+    assert schema["properties"]["conversation_title"]["anyOf"]
+
+
+def test_prior_assistant_history_stays_well_formed_structured_json() -> None:
+    answer = ExpertAnswer(
+        text='Prior answer with "quotes", \n and Grün.',
+        findings=(AnswerFinding(
+            kind="guidance", text="A complete prior finding.", evidence_ids=(),
+        ),),
+        limitations=("Historical context only.",),
+    )
+    encoded = runs._history_answer(answer)
+    restored = ExpertAnswer.model_validate_json(encoded)
+    assert restored.text == answer.text
+    assert restored.findings == answer.findings
+    assert restored.limitations == answer.limitations
+    assert len(encoded.encode("utf-8")) <= 7_800
+
+
+def test_oversized_prior_answer_keeps_only_whole_structured_components() -> None:
+    answer = ExpertAnswer(
+        text="Prior text.",
+        findings=tuple(AnswerFinding(
+            kind="guidance", text=f"Whole finding {index}." + "x" * 2_400, evidence_ids=(),
+        ) for index in range(4)),
+        limitations=("An omitted component.",),
+    )
+    encoded = runs._history_answer(answer)
+    restored = ExpertAnswer.model_validate_json(encoded)
+    assert restored.text == answer.text
+    assert 0 < len(restored.findings) < len(answer.findings)
+    assert all(finding.text.endswith("x" * 2_400) for finding in restored.findings)
+    assert restored.limitations == ()
 
 
 def _page() -> NutritionDaysPage:
@@ -113,10 +167,10 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
     sent: list[object] = []
 
     def native_turn(grant, turn_request, timeout_seconds):
+        sent.append(turn_request)
         assert grant.user_id == user.id
         assert timeout_seconds <= 60
         assert "get_nutrition_days" in turn_request.request.system_instruction
-        sent.append(turn_request)
         if len(sent) == 1:
             return ToolTurnResult(
                 model_id=turn_request.request.model_id,
@@ -162,9 +216,14 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
 
     monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
     runs.execute_run(user.id, run_id)
+    assert len(sent) == 2
+    for turn_request in sent:
+        schema = turn_request.request.response_schema
+        assert schema is not None and schema.name == "expert_answer"
+        assert schema.json_schema["required"] == list(schema.json_schema["properties"])
+        assert schema.json_schema["additionalProperties"] is False
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == ("failed" if guessed_evidence else "succeeded"), outcome.error_code
-    assert len(sent) == 2
     stored = db.get(runs.ExpertRun, (user.id, run_id))
     assert stored is not None
     saved = stored.context["tool_reads"]
@@ -557,6 +616,10 @@ def test_nutrition_excluded_subscription_uses_one_shot_without_tool_hint(db, use
         assert kind == ProviderKind.CHATGPT_PLAN
         assert "get_nutrition_days" not in kwargs["request"].system_instruction
         assert kwargs["subscription_grant"].user_id == user.id
+        schema = kwargs["request"].response_schema
+        assert schema is not None and schema.name == "expert_answer"
+        assert schema.json_schema["required"] == list(schema.json_schema["properties"])
+        assert schema.json_schema["additionalProperties"] is False
         sends.append(True)
         return _success(json.dumps({"text": "Synthetic general guidance", "findings": []}))
 

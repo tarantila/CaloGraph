@@ -370,6 +370,18 @@ def generate_subscription(
             "parallel_tool_calls": False,
             "reasoning": None,
         }
+        if checked_request.response_schema is not None:
+            descriptor = checked_request.response_schema
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": descriptor.name,
+                    "strict": True,
+                    "schema": descriptor.json_schema,
+                },
+            }
+        if _contains_private_value(payload, private_values):
+            raise ValueError
         # The compatibility endpoint rejects max_output_tokens. Local request,
         # response, event, and wall-clock bounds remain enforced here.
         request_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

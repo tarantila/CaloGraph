@@ -5,8 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }))
 vi.mock('../src/api', () => ({ api: apiMock, ApiError: class ApiError extends Error {
   constructor(message: string, public status: number, public requestId?: string, public retryAfter?: string, public problemType?: string) { super(message) }
-} }))
-import { ApiError } from '../src/api'
+}, ApiTransportError: class ApiTransportError extends Error {} }))
+import { ApiError, ApiTransportError } from '../src/api'
 import { setLocale } from '../src/i18n'
 import type { AIConsentPut, AttachmentView, ConversationView, ExpertSetup, RunPut, RunView } from '../src/generated/ai-contracts'
 import NutritionExpertView from '../src/views/NutritionExpertView.vue'
@@ -318,6 +318,249 @@ describe('Nutrition Expert chat', () => {
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Protein intake over time')
       expect(wrapper.get('.answer-text').text()).toBe('Synthetic completed answer')
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('recovers from transient busy status reads without resending the run', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.startsWith('/expert/runs/')) {
+        statusReads++
+        if (statusReads <= 2) throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy')
+        const completed: RunView = { ...turns[0]!, state: 'succeeded', answer: { text: 'Recovered answer' } }
+        turns = [completed]
+        return completed
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      await vi.advanceTimersByTimeAsync(500); await flushPromises()
+      expect(statusReads).toBe(2)
+      await vi.advanceTimersByTimeAsync(1_000); await flushPromises()
+      expect(statusReads).toBe(3)
+      expect(wrapper.text()).toContain('Recovered answer')
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(delivered).toHaveLength(1)
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('recovers from a transient transport error on the same read-only run status request', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.startsWith('/expert/runs/')) {
+        statusReads++
+        if (statusReads === 1) throw new ApiTransportError('offline')
+        const completed: RunView = { ...turns[0]!, state: 'succeeded', answer: { text: 'Transport recovered' } }
+        turns = [completed]
+        return completed
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      await vi.advanceTimersByTimeAsync(500); await flushPromises()
+      expect(statusReads).toBe(2)
+      expect(wrapper.text()).toContain('Transport recovered')
+      expect(delivered).toHaveLength(1)
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('stops after the bounded retry budget and does not retry permanent authorization errors', async () => {
+    const implementation = apiMock.getMockImplementation()!
+    for (const permanent of [false, true]) {
+      vi.useFakeTimers()
+      apiMock.mockClear()
+      grants = {}; turns = []; conversations = []; delivered = []
+      let statusReads = 0
+      apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+        if (/\/turns\//.test(path) && options?.method === 'PUT') {
+          const result = await implementation(path, options) as RunView
+          const queued: RunView = { ...result, state: 'queued', answer: null }
+          turns = [queued]
+          return queued
+        }
+        if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+          statusReads++
+          if (permanent) throw new ApiError('forbidden', 403)
+          throw new ApiTransportError('offline')
+        }
+        return implementation(path, options)
+      })
+      const { wrapper } = await mounted()
+      try {
+        await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+        await wrapper.get('textarea').setValue('Ask a question')
+        await wrapper.get('form').trigger('submit'); await flushPromises()
+        await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+        await vi.advanceTimersByTimeAsync(30_000); await flushPromises()
+        expect(statusReads).toBe(permanent ? 1 : 9)
+        expect(wrapper.text()).toContain('The status could not be loaded')
+        expect(delivered).toHaveLength(1)
+        expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  })
+  it('does not retry a busy status response after auth identity changes in flight', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      const auth = useAuthStore()
+      setAuthenticatedIdentity('other-synthetic-owner')
+      auth.user = { ...auth.user!, id: 'other-synthetic-owner' }
+      await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('does not schedule another status read after a local cancellation wins in flight', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.endsWith('/cancel') && options?.method === 'PUT') {
+        const cancelled: RunView = { ...turns[0]!, state: 'cancelled', answer: null }
+        turns = [cancelled]
+        return cancelled
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      await wrapper.get('button[aria-label="Cancel response"]').trigger('click'); await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).endsWith('/cancel'))).toHaveLength(1)
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('does not retry or display a stale polling error after conversation navigation', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper, router } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      turns = []
+      await router.push('/nutrition-expert?conversation=other-conversation'); await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(wrapper.text()).not.toContain('Ask a question')
       expect(delivered).toHaveLength(1)
     } finally {
       wrapper.unmount()
