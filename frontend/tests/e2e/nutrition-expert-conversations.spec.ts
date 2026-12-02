@@ -127,6 +127,42 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.answer-text')).toHaveCount(1)
   expect(runRequests).toHaveLength(1)
 
+  // Hold only the displayed read state pending; never dispatch another request.
+  const pendingHistory = '**/api/v1/expert/conversations/*/turns?**'
+  const pendingRun = '**/api/v1/expert/runs/*'
+  await page.route(pendingHistory, async route => {
+    const response = await route.fetch()
+    const body = await response.json() as { items: Array<Record<string, unknown>> }
+    await route.fulfill({ response, json: { ...body, items: body.items.map(item => ({ ...item, state: 'running', answer: null })) } })
+  })
+  await page.route(pendingRun, async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), state: 'running', answer: null } })
+  })
+  try {
+    await page.reload()
+    const indicator = page.locator('.typing-indicator[role="status"]')
+    await expect(indicator.locator('.sr-only')).toHaveText('Die Antwort wird erstellt …')
+    await expect(indicator.locator('.typing-dots')).toHaveAttribute('aria-hidden', 'true')
+    const dot = indicator.locator('.typing-dot').first()
+    for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+      await page.emulateMedia({ reducedMotion })
+      await expect.poll(() => dot.evaluate(element => element.getAnimations().length)).toBe(1)
+      const initial = await dot.evaluate(element => ({ time: Number(element.getAnimations()[0]!.currentTime), opacity: getComputedStyle(element).opacity }))
+      await expect.poll(() => dot.evaluate(element => Number(element.getAnimations()[0]!.currentTime))).toBeGreaterThan(initial.time)
+      await expect.poll(() => dot.evaluate(element => getComputedStyle(element).opacity), { intervals: [50, 100, 150] }).not.toBe(initial.opacity)
+      if (reducedMotion === 'reduce') expect(await dot.evaluate(element => getComputedStyle(element).transform)).toBe('none')
+    }
+    expect(runRequests).toHaveLength(1)
+  } finally {
+    await page.unroute(pendingHistory)
+    await page.unroute(pendingRun)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  await page.reload()
+  await expect(page.locator('.typing-indicator')).toHaveCount(0)
+  await expect(page.locator('.answer-text')).toHaveCount(1)
+
   await page.locator('textarea').fill('synthetische Zeile')
   await page.locator('textarea').press('Shift+Enter')
   await expect(page.locator('textarea')).toHaveValue('synthetische Zeile\n')

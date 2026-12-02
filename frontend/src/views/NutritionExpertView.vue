@@ -655,11 +655,11 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .expert-finding p { line-height: 1.65; margin: .35rem 0; white-space: pre-wrap; }
 .expert-finding details, .answer-limitations { font-size: .8rem; color: var(--muted-strong); line-height: 1.6; }
 .answer-limitations { border-inline-start: 2px solid var(--border); padding-inline-start: 1rem; margin-top: 1rem; }
-.follow-ups { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
-.follow-ups button { min-width: 0; max-width: 100%; color: var(--ink); border: 1px solid var(--border-strong); border-radius: .5rem; background: var(--surface-soft); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
-.follow-ups button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
-.follow-ups button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.follow-ups button:disabled { color: var(--muted-strong); cursor: not-allowed; }
+.follow-ups { --suggestion-ink: light-dark(color-mix(in srgb, var(--chart-series-budget) 65%, var(--ink)), var(--chart-series-budget)); display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.follow-ups button { min-width: 0; max-width: 100%; color: var(--suggestion-ink); border: 1px solid var(--suggestion-ink); border-radius: .5rem; background: color-mix(in srgb, var(--chart-series-budget) 8%, var(--surface-raised)); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
+.follow-ups button:hover:not(:disabled) { background: color-mix(in srgb, var(--chart-series-budget) 15%, var(--surface-raised)); border-color: var(--suggestion-ink); }
+.follow-ups button:focus-visible { outline: 2px solid var(--suggestion-ink); outline-offset: 2px; }
+.follow-ups button:disabled { color: var(--muted-strong); border-color: var(--border-strong); background: var(--surface-soft); cursor: not-allowed; }
 .typing-indicator { display: flex; align-items: center; min-height: 2rem; margin-top: .35rem; }
 .typing-dots { display: inline-flex; align-items: center; gap: .3rem; padding: .35rem .1rem; }
 .typing-dot { width: .4rem; height: .4rem; border-radius: 50%; background: var(--muted-strong); animation: expert-typing 1.2s ease-in-out infinite; }
@@ -670,7 +670,11 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
   30% { opacity: 1; transform: translateY(-.2rem); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .typing-dot { animation: none; }
+  .typing-dot { animation-name: expert-typing-reduced; animation-duration: 1.8s; }
+}
+@keyframes expert-typing-reduced {
+  0%, 60%, 100% { opacity: .4; }
+  30% { opacity: 1; }
 }
 .chat-composer { flex-shrink: 0; margin: .5rem 0 0; border: 1px solid var(--border); border-radius: .8rem; padding: .45rem .55rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "attachments attachments" "input toolbar" "status status"; align-items: end; gap: .3rem .45rem; background: var(--control-bg); }
 .chat-composer.file-drag-active { border-color: var(--accent); background: var(--accent-soft); }
