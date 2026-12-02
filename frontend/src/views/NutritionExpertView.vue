@@ -70,16 +70,24 @@ let permissionIds: { key: string; chat: string; analysis: string } | null = null
 let creation: { id: string; mode: Mode } | null = null
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
+let otherRunTimer: ReturnType<typeof setTimeout> | undefined
+let otherRunPollingId: string | null = null
+const otherRunPollFailed = ref(false)
+const busyConflictNotice = ref(false)
 let disposed = false
 let openingConversation: { id: string; promise: Promise<void> } | null = null
 let fileDragDepth = 0
 function sessionCurrent(): boolean { return !disposed && isAuthIdentityCurrent(ownerIdentity) }
 function current(token = generation): boolean { return sessionCurrent() && token === generation }
+function isAccountOperationBusy(failure: unknown): boolean {
+  return failure instanceof ApiError && failure.status === 409
+    && failure.problemType === 'urn:calograph:problem:user-operation-busy'
+}
 function resetFileDrag(): void { fileDragDepth = 0; fileDragActive.value = false }
 function reloadSession(): void { window.location.reload() }
 watch(() => auth.user?.id, () => {
   if (sessionCurrent()) return
-  dictation.stop(); stopPolling(); generation++
+  dictation.stop(); stopPolling(); stopOtherRunPolling(); generation++
   resetFileDrag()
   dictationConsent.value = false
   setup.value = null; conversation.value = null; conversations.value = []; turns.value = []
@@ -87,6 +95,10 @@ watch(() => auth.user?.id, () => {
   error.value = t('expertChat.sessionChanged')
 })
 const active = computed(() => turns.value.find(turn => turn.state === 'queued' || turn.state === 'running'))
+const activeRunElsewhere = computed(() => {
+  const run = setup.value?.active_run
+  return run && run.conversation_id !== conversation.value?.id ? run : null
+})
 const provider = computed(() => setup.value?.connection ? t(`accountAISetup.providers.${setup.value.connection.provider_kind}`) : '')
 const attachmentNames = computed(() => new Map(
   turns.value.flatMap(turn => turn.attachments ?? []).map(file => [file.id.toLowerCase(), file.file_name]),
@@ -118,6 +130,12 @@ function cursorQuery(cursor: ListCursor | null): string {
   return cursor ? `&before_created_at=${encodeURIComponent(cursor.created_at)}&before_id=${cursor.id}` : ''
 }
 function stopPolling(): void { if (timer) clearTimeout(timer); timer = undefined }
+function stopOtherRunPolling(): void {
+  if (otherRunTimer) clearTimeout(otherRunTimer)
+  otherRunTimer = undefined
+  otherRunPollingId = null
+  otherRunPollFailed.value = false
+}
 function mergeTurn(turn: RunView): void {
   const old = turns.value.find(item => item.id === turn.id)
   // A response already in flight must not undo a completed cancellation.
@@ -139,6 +157,52 @@ async function refreshConversationMetadata(id: string): Promise<void> {
 }
 async function scrollToLatest(token = generation): Promise<void> { await nextTick(); if (current(token)) transcript.value?.scrollTo?.({ top: transcript.value.scrollHeight, behavior: 'smooth' }) }
 const MAX_POLL_RETRIES = 8
+function pollOtherRun(run: NonNullable<ExpertSetup['active_run']>, retries = 0): void {
+  if (!sessionCurrent()) return
+  if (otherRunTimer) clearTimeout(otherRunTimer)
+  otherRunPollingId = run.id
+  const token = generation
+  const delay = retries === 0 ? 700 : Math.min(500 * (2 ** (retries - 1)), 4_000)
+  otherRunTimer = setTimeout(async () => {
+    if (!current(token) || setup.value?.active_run?.id !== run.id) return
+    try {
+      const fresh = await api<RunView>(`/expert/runs/${run.id}`)
+      if (!current(token) || setup.value?.active_run?.id !== run.id) return
+      if (fresh.id !== run.id || fresh.conversation_id !== run.conversation_id) return
+      if (!['queued', 'running'].includes(fresh.state)) {
+        setup.value = { ...setup.value!, active_run: null }
+        busyConflictNotice.value = false
+        otherRunTimer = undefined
+        try { await refreshSetup(draftKind.value, token) } catch { /* The completed run already cleared the block. */ }
+        return
+      }
+      pollOtherRun(run)
+    } catch (failure) {
+      if (!current(token) || setup.value?.active_run?.id !== run.id) return
+      if (failure instanceof ApiError && failure.status === 404) {
+        setup.value = { ...setup.value!, active_run: null }
+        busyConflictNotice.value = false
+        otherRunTimer = undefined
+        try { await refreshSetup(draftKind.value, token) } catch { /* A deleted run no longer blocks sending. */ }
+        return
+      }
+      const transient = failure instanceof ApiTransportError
+        || (failure instanceof ApiError && ([502, 503, 504].includes(failure.status)
+          || (failure.status === 409 && failure.problemType === 'urn:calograph:problem:user-operation-busy')))
+      if (transient && retries < MAX_POLL_RETRIES) { pollOtherRun(run, retries + 1); return }
+      otherRunPollFailed.value = true
+      otherRunTimer = undefined
+    }
+  }, delay)
+}
+function syncOtherRun(): void {
+  const run = setup.value?.active_run
+  if (!run || run.conversation_id === conversation.value?.id) { stopOtherRunPolling(); return }
+  if (otherRunPollingId === run.id && otherRunTimer) return
+  if (otherRunTimer) clearTimeout(otherRunTimer)
+  otherRunPollFailed.value = false
+  pollOtherRun(run)
+}
 function poll(turn: RunView, retries = 0): void {
   stopPolling()
   if (!['queued', 'running'].includes(turn.state)) return
@@ -171,10 +235,25 @@ function poll(turn: RunView, retries = 0): void {
     }
   }, delay)
 }
+async function syncCurrentRun(token: number): Promise<void> {
+  const run = setup.value?.active_run
+  const id = conversation.value?.id
+  if (!current(token) || !run || run.conversation_id !== id || turns.value.some(turn => turn.id === run.id)) return
+  const status = await api<RunView>(`/expert/runs/${run.id}`)
+  if (!current(token) || conversation.value?.id !== id || setup.value?.active_run?.id !== run.id
+    || status.id !== run.id || status.conversation_id !== id) return
+  mergeTurn(status)
+  busyConflictNotice.value = false
+  if (['queued', 'running'].includes(status.state)) poll(status)
+  else setup.value = { ...setup.value!, active_run: null }
+}
 async function refreshSetup(mode: Mode, token = generation): Promise<ExpertSetup> {
   const value = await api<ExpertSetup>(`/expert/setup?mode=${mode}&include_attachments=${requiresDocuments.value}`)
-  if (current(token)) setup.value = value
-  return value
+  if (!current(token)) return value
+  setup.value = value
+  try { await syncCurrentRun(token) } catch { if (current(token)) error.value = t('expertChat.pollFailed') }
+  if (current(token)) syncOtherRun()
+  return current(token) && setup.value ? setup.value : value
 }
 async function loadConversations(more = false): Promise<void> {
   const token = generation
@@ -195,7 +274,7 @@ function openConversation(id: string): Promise<void> {
 async function loadConversation(id: string): Promise<void> {
   if (!sessionCurrent()) return
   const token = ++generation
-  stopPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; error.value = ''; turns.value = []; conversation.value = null; submission.value = null; pending = null; permission.value = false; busy.value = false; uploading.value = false
+  stopPolling(); stopOtherRunPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; error.value = ''; turns.value = []; conversation.value = null; submission.value = null; pending = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false
   loading.value = true
   try {
     const [item, firstPage, drafts] = await Promise.all([
@@ -222,12 +301,14 @@ async function loadConversation(id: string): Promise<void> {
     conversation.value = item; selectedFiles.value = [...drafts]; turns.value = [...allTurns].reverse(); nextTurn.value = null
     for (const turn of allTurns) for (const attachment of turn.attachments ?? []) reusedAttachmentIds.add(attachment.id)
     if (active.value) poll(active.value)
+    else { try { await syncCurrentRun(token) } catch { /* A later setup refresh can synchronize this run. */ } }
+    syncOtherRun()
   } catch { if (sessionCurrent() && token === generation) error.value = t('expertChat.loadFailed') }
   finally { if (sessionCurrent() && token === generation) { loading.value = false; void scrollToLatest() } }
 }
 watch(() => route.query.conversation, id => {
   if (typeof id === 'string') { if (conversation.value?.id !== id) void openConversation(id) }
-  else { generation++; const token = generation; stopPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; conversation.value = null; turns.value = []; draft.value = ''; submission.value = null; permission.value = false; busy.value = false; uploading.value = false; void loadConversations().catch(() => { if (current(token)) error.value = t('expertChat.loadFailed') }) }
+  else { generation++; const token = generation; stopPolling(); stopOtherRunPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; conversation.value = null; turns.value = []; draft.value = ''; submission.value = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false; void loadConversations().catch(() => { if (current(token)) error.value = t('expertChat.loadFailed') }) }
 })
 async function start(mode: Mode): Promise<void> {
   const token = generation
@@ -260,18 +341,22 @@ async function start(mode: Mode): Promise<void> {
 async function requestSend(kind: Mode, message: string): Promise<void> {
   const token = generation
   if (!current(token)) return
-  if (busy.value || uploading.value || pendingUpload.value || dictation.recording.value || active.value || (!message.trim() && !selectedFiles.value.length) || !conversation.value) return
+  if (busy.value || uploading.value || pendingUpload.value || dictation.recording.value || active.value || activeRunElsewhere.value || (!message.trim() && !selectedFiles.value.length) || !conversation.value) return
   if (!message.trim()) message = t('expertChat.documentPrompt')
   if (submission.value) return // Unknown delivery must be resolved using the original request ID.
   busy.value = true; error.value = ''
   try {
     const state = await refreshSetup(kind, token)
     if (!current(token)) return
+    if (state.active_run) return
     if (!state.generation_available || !state.connection) { error.value = t('expertChat.noProvider'); return }
     pending = { kind, message }
     if (!state.consent) { permissionError.value = ''; permission.value = true; return }
     await submit(state)
-  } catch { if (current(token)) error.value = t('expertChat.sendFailed') }
+  } catch (cause) {
+    if (!current(token)) return
+    error.value = t(isAccountOperationBusy(cause) ? 'expertChat.accountBusy' : 'expertChat.sendFailed')
+  }
   finally { if (current(token)) busy.value = false }
 }
 function handleComposerKeydown(event: KeyboardEvent): void {
@@ -322,7 +407,9 @@ async function acceptPermission(): Promise<void> {
     if (!state.consent) throw new Error('Permission unavailable')
     permission.value = false; permissionIds = null
     await submit(state)
-  } catch { if (current(token)) permissionError.value = t('expertChat.permissionFailed') }
+  } catch (cause) {
+    if (current(token)) permissionError.value = t(isAccountOperationBusy(cause) ? 'expertChat.accountBusy' : 'expertChat.permissionFailed')
+  }
   finally { if (current(token)) busy.value = false }
 }
 async function submit(state: ExpertSetup): Promise<void> {
@@ -349,6 +436,17 @@ async function deliver(): Promise<void> {
     mergeTurn(result); void refreshConversationMetadata(result.conversation_id); selectedFiles.value = []; reusedAttachmentIds.clear(); submission.value = null; draft.value = ''; draftKind.value = 'chat'; poll(result); await scrollToLatest()
   } catch (cause) {
     if (!current(token) || conversation.value?.id !== request.conversation) return
+    if (cause instanceof ApiError && cause.status === 409 && cause.problemType === 'urn:calograph:problem:expert-run-active') {
+      submission.value = null
+      busyConflictNotice.value = true
+      try { await refreshSetup(request.payload.kind, token) } catch { /* Preserve the unsent draft and the precise conflict notice. */ }
+      return
+    }
+    if (isAccountOperationBusy(cause)) {
+      submission.value = null
+      error.value = t('expertChat.accountBusy')
+      return
+    }
     if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) {
       submission.value = null; error.value = t('expertChat.sendFailed'); return
     }
@@ -534,7 +632,7 @@ onMounted(async () => {
   catch { if (current(token)) error.value = t('expertChat.loadFailed') }
   finally { if (current(token)) { loading.value = false; await nextTick(); if (current(token)) resizeComposer() } }
 })
-onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPolling(); composerResizeObserver?.disconnect(); window.removeEventListener('resize', resizeComposer) })
+onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPolling(); stopOtherRunPolling(); composerResizeObserver?.disconnect(); window.removeEventListener('resize', resizeComposer) })
 </script>
 
 <template>
@@ -571,6 +669,15 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             </div></div>
           </article>
         </div>
+        <aside v-if="activeRunElsewhere" class="expert-active-run-notice" role="status" aria-live="polite">
+          <span>{{ t('expertChat.otherRunActive') }}</span>
+          <RouterLink :to="{ query: { conversation: activeRunElsewhere.conversation_id } }">{{ t('expertChat.openActiveRun') }}</RouterLink>
+          <button v-if="otherRunPollFailed" type="button" class="button secondary" @click="syncOtherRun">{{ t('common.tryAgain') }}</button>
+        </aside>
+        <aside v-else-if="busyConflictNotice" class="expert-active-run-notice" role="status" aria-live="polite">
+          {{ t('expertChat.runConflictUnsent') }}
+          <button v-if="otherRunPollFailed" type="button" class="button secondary" @click="syncOtherRun">{{ t('common.tryAgain') }}</button>
+        </aside>
         <form :class="['chat-composer', { 'file-drag-active': fileDragActive }]" @submit.prevent="requestSend(draftKind, draft)" @dragenter="handleFileDragEnter" @dragover="handleFileDragOver" @dragleave="handleFileDragLeave" @drop="handleFileDrop">
           <p v-if="fileDragActive" class="file-drop-hint" role="status">{{ t('expertChat.dropFiles') }}</p>
           <ul v-if="selectedFiles.length" class="draft-attachments"><li v-for="file in selectedFiles" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" /><span>{{ file.file_name }}</span><button type="button" :aria-label="t('expertChat.removeFile', { name: file.file_name })" :disabled="busy || uploading" @click="removeAttachment(file)"><PhX :size="14" aria-hidden="true" /></button></li></ul>
@@ -583,7 +690,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
               <button class="button secondary icon-button composer-icon" type="button" :aria-label="dictation.recording.value ? t('expertChat.stopDictation') : t('expertChat.dictate')" :title="dictation.available.value ? t('expertChat.dictate') : t('expertChat.dictationUnsupported')" :aria-pressed="dictation.recording.value" :class="{ recording: dictation.recording.value }" :disabled="!dictation.available.value || busy || uploading || !!active || !!submission" @click="toggleDictation"><PhMicrophone :size="20" aria-hidden="true" /></button>
             </div>
             <button v-if="active" class="button secondary" type="button" :aria-label="t('expertChat.cancel')" :disabled="busy" @click="cancel"><PhStop :size="18" aria-hidden="true" />{{ t('expertChat.cancel') }}</button>
-            <button v-else class="button composer-send" type="submit" :disabled="(!draft.trim() && !selectedFiles.length) || busy || uploading || !!pendingUpload || dictation.recording.value || !!submission || !setup?.generation_available"><PhArrowUp :size="18" aria-hidden="true" /><span>{{ t('expertChat.send') }}</span></button></div>
+            <button v-else class="button composer-send" type="submit" :disabled="(!draft.trim() && !selectedFiles.length) || busy || uploading || !!pendingUpload || dictation.recording.value || !!submission || !!activeRunElsewhere || !setup?.generation_available"><PhArrowUp :size="18" aria-hidden="true" /><span>{{ t('expertChat.send') }}</span></button></div>
           <p v-if="uploading || dictation.recording.value" class="composer-status" role="status">{{ t(uploading ? 'expertChat.uploading' : 'expertChat.listening') }}</p>
         </form>
         <p v-if="dictation.failure.value" role="alert" class="account-form-error composer-message">{{ t(`expertChat.dictationErrors.${dictation.failure.value}`) }}</p>
@@ -678,6 +785,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 }
 .chat-composer { flex-shrink: 0; margin: .5rem 0 0; border: 1px solid var(--border); border-radius: .8rem; padding: .45rem .55rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "attachments attachments" "input toolbar" "status status"; align-items: end; gap: .3rem .45rem; background: var(--control-bg); }
 .chat-composer.file-drag-active { border-color: var(--accent); background: var(--accent-soft); }
+.expert-active-run-notice { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin: .75rem 0; padding: .75rem 1rem; border: 1px solid var(--border); border-radius: .6rem; background: var(--surface-soft); font-size: .8rem; line-height: 1.55; }
 .file-drop-hint { grid-column: 1 / -1; margin: 0; padding: .45rem .6rem; border: 1px dashed var(--accent); border-radius: .5rem; color: var(--accent); font-size: .8rem; text-align: center; }
 .chat-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .chat-composer textarea:focus, .chat-composer textarea:focus-visible { outline: none; box-shadow: none; border: 0; }

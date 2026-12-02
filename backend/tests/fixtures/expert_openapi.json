@@ -5725,6 +5725,36 @@
       "title": "ConversationView",
       "type": "object"
     },
+    "ExpertActiveRun": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": {
+          "format": "uuid",
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "running"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "conversation_id",
+        "state"
+      ],
+      "title": "ExpertActiveRun",
+      "type": "object"
+    },
     "ExpertAnswer": {
       "additionalProperties": false,
       "properties": {
@@ -6002,6 +6032,16 @@
     "ExpertSetup": {
       "additionalProperties": false,
       "properties": {
+        "active_run": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ExpertActiveRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "attachments_available": {
           "default": false,
           "title": "Attachments Available",

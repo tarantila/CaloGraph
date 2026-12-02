@@ -47,6 +47,7 @@ from app.expert.chat_contracts import (
     ConversationPage,
     ConversationPut,
     ConversationView,
+    ExpertActiveRun,
     ExpertAnswer,
     ExpertMode,
     ExpertProviderAttemptView,
@@ -517,6 +518,15 @@ class ExpertRunService:
                 connection=selected_connection,
                 preferences=preferences,
                 consent=consent,
+                active_run=(
+                    ExpertActiveRun(id=active.id, conversation_id=active.conversation_id, state=active.state)
+                    if (active := self.db.scalar(
+                        select(ExpertRun)
+                        .where(ExpertRun.user_id == self.owner.id, ExpertRun.state.in_(ACTIVE_STATES))
+                        .order_by(ExpertRun.created_at, ExpertRun.id)
+                        .limit(1)
+                    )) is not None else None
+                ),
                 attachments_available=bool(
                     selected_connection
                     and selected_connection.provider_kind in GENERATION_PROVIDERS

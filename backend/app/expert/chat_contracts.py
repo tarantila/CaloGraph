@@ -20,6 +20,12 @@ class ExpertSetupQuery(ExpertContract):
     include_attachments: bool = False
 
 
+class ExpertActiveRun(ExpertContract):
+    id: UUID
+    conversation_id: UUID
+    state: Literal["queued", "running"]
+
+
 class ExpertSetup(ExpertContract):
     connection: ProviderConnectionView | None
     preferences: ExpertPreferencesView
@@ -28,6 +34,7 @@ class ExpertSetup(ExpertContract):
     attachments_available: bool = False
     routing_configuration_version: int = Field(default=0, ge=0)
     fallback_candidates: tuple[ExpertFallbackCandidate, ...] = Field(default=(), max_length=20)
+    active_run: ExpertActiveRun | None = None
 
 
 class ExpertFallbackCandidate(ExpertContract):

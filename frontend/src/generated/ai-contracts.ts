@@ -137,6 +137,12 @@ export type DiscoveredModelChoice = {
   display_name: string
 }
 
+export type ExpertActiveRun = {
+  id: string
+  conversation_id: string
+  state: "queued" | "running"
+}
+
 export type ExpertAnswer = {
   text: string
   findings?: ReadonlyArray<AnswerFinding>
@@ -187,6 +193,7 @@ export type ExpertSetup = {
   attachments_available?: boolean
   routing_configuration_version?: number
   fallback_candidates?: ReadonlyArray<ExpertFallbackCandidate>
+  active_run?: ExpertActiveRun | null
 }
 
 export type ListCursor = {

@@ -478,6 +478,13 @@ turns per conversation, with one queued/running turn per account.
   `include_attachments=true` requests a matching document grant; it does not
   grant permission or disclose file metadata. The response also reports the
   routing version and each configured candidate's own applicable consent ID.
+  `active_run` is null or a closed metadata summary containing only the UUID,
+  conversation UUID and queued/running state of one active run owned by the
+  authenticated account. It contains no prompt, answer or provider metadata.
+  The chat UI links to a different active conversation, keeps the current draft,
+  and polls that run's read-only status until it finishes or disappears. A
+  rejected concurrent send is never retried automatically; the user can send
+  the retained draft manually after the account-level run slot is available.
   Existing grants apply across conversations. An attachment grant also covers
   text-only requests, while a text-only grant never authorizes attachments.
   Provider configuration, purpose, data categories, meal-name scope, policy,

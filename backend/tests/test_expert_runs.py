@@ -309,6 +309,26 @@ def test_runs_are_owner_scoped_and_request_replay_does_not_requeue(db: Session, 
     assert getattr(error.value, "code", None) == "expert-conversation-not-found"
 
 
+def test_setup_exposes_only_owner_active_run_metadata(db: Session, user: User) -> None:
+    conversation_id, identifier, _payload = _queued(db, user)
+    own = runs.ExpertRunService(db, owner=user).setup("chat").active_run
+    assert own is not None
+    assert own.model_dump(mode="json") == {
+        "id": str(identifier), "conversation_id": str(conversation_id), "state": "queued",
+    }
+
+    stranger = User(username="other", password_hash="synthetic-hash", timezone="Europe/Berlin")
+    db.add(stranger)
+    db.commit()
+    assert runs.ExpertRunService(db, owner=stranger).setup("chat").active_run is None
+
+    stored = db.get(ExpertRun, (user.id, identifier))
+    assert stored is not None
+    stored.state = "cancelled"
+    db.commit()
+    assert runs.ExpertRunService(db, owner=user).setup("chat").active_run is None
+
+
 def test_run_replay_with_changed_body_conflicts(db: Session, user: User) -> None:
     conversation_id, identifier, payload = _queued(db, user)
     different = payload.model_copy(update={"message": "a different question"})
