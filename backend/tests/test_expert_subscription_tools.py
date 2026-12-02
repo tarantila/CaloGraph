@@ -1,0 +1,653 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.orm import Session
+
+import app.expert.runs as runs
+import app.expert.subscription_tools as expert_tools
+from app.ai.connections import ProviderConnectionService
+from app.ai.connections_contracts import ProviderConnectionPut
+from app.ai.consents import AIConsentService
+from app.ai.consents_contracts import CONSENT_POLICY_VERSION, AIConsentPut, ConsentHistory
+from app.ai.contracts import (
+    AIMessage,
+    AIProviderState,
+    AIToolCall,
+    FinishReason,
+    GenerationRequest,
+    GenerationResult,
+    ProviderKind,
+    ToolTurnResult,
+)
+from app.ai.generation import GenerationFailure
+from app.ai.routing import AIRoutingService
+from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
+from app.ai.subscription_generation import SubscriptionGenerationFailure
+from app.expert.chat_contracts import AnswerFinding, ExpertAnswer
+from app.expert.contracts import (
+    NutritionDay,
+    NutritionDaysPage,
+    NutritionEvidence,
+    NutritionValues,
+)
+from app.expert.preferences import ExpertPreferencesService
+from app.expert.preferences_contracts import ExpertPreferencesPut
+from app.expert.tools import ToolSuccess
+from app.models import AIProviderConnection, ExpertRun, SubscriptionCredential, User
+from tests.test_ai_connections import KEY
+from tests.test_ai_subscription_tools import _grant
+from tests.test_expert_runs import _context, _plan_connection, _queue_for_connection, _success
+
+
+def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> None:
+    public = ExpertAnswer.model_json_schema()
+    schema = runs._expert_response_schema()
+
+    def assert_closed(value):
+        if isinstance(value, dict):
+            assert "default" not in value
+            if value.get("type") == "object" or isinstance(value.get("properties"), dict):
+                assert value["required"] == list(value.get("properties", {}))
+                assert value["additionalProperties"] is False
+            for child in value.values():
+                assert_closed(child)
+        elif isinstance(value, list):
+            for child in value:
+                assert_closed(child)
+
+    assert_closed(schema)
+    assert public == ExpertAnswer.model_json_schema()
+    assert schema["properties"]["conversation_title"]["anyOf"]
+    assert schema["properties"]["suggested_messages"]["maxItems"] == 4
+    assert schema["properties"]["suggested_messages"]["items"]["maxLength"] == 500
+    assert "new responses must use an empty list" in schema["properties"]["follow_up"]["description"]
+
+
+def test_suggested_messages_are_optional_compatible_and_bounded() -> None:
+    legacy = ExpertAnswer.model_validate({"text": "Historical answer", "follow_up": ["Was ist dein Ziel?"]})
+    assert legacy.suggested_messages == ()
+    assert legacy.follow_up == ("Was ist dein Ziel?",)
+    assert ExpertAnswer(text="Answer").suggested_messages == ()
+    assert ExpertAnswer(text="Answer", suggested_messages=("  Ich möchte mein Gewicht halten.  ",)).suggested_messages == (
+        "Ich möchte mein Gewicht halten.",
+    )
+    for invalid in ("   ", "x" * 501, "bad\x00text"):
+        with pytest.raises(ValueError):
+            ExpertAnswer(text="Answer", suggested_messages=(invalid,))
+    with pytest.raises(ValueError):
+        ExpertAnswer(text="Answer", suggested_messages=tuple("Option" for _ in range(5)))
+
+
+def test_prior_assistant_history_stays_well_formed_structured_json() -> None:
+    answer = ExpertAnswer(
+        text='Prior answer with "quotes", \n and Grün.',
+        findings=(AnswerFinding(
+            kind="guidance", text="A complete prior finding.", evidence_ids=(),
+        ),),
+        limitations=("Historical context only.",),
+    )
+    encoded = runs._history_answer(answer)
+    restored = ExpertAnswer.model_validate_json(encoded)
+    assert restored.text == answer.text
+    assert restored.findings == answer.findings
+    assert restored.limitations == answer.limitations
+    assert len(encoded.encode("utf-8")) <= 7_800
+
+
+def test_oversized_prior_answer_keeps_only_whole_structured_components() -> None:
+    answer = ExpertAnswer(
+        text="Prior text.",
+        findings=tuple(AnswerFinding(
+            kind="guidance", text=f"Whole finding {index}." + "x" * 2_400, evidence_ids=(),
+        ) for index in range(4)),
+        limitations=("An omitted component.",),
+    )
+    encoded = runs._history_answer(answer)
+    restored = ExpertAnswer.model_validate_json(encoded)
+    assert restored.text == answer.text
+    assert 0 < len(restored.findings) < len(answer.findings)
+    assert all(finding.text.endswith("x" * 2_400) for finding in restored.findings)
+    assert restored.limitations == ()
+
+
+def _page() -> NutritionDaysPage:
+    return NutritionDaysPage(
+        start=date(2026, 1, 2), end=date(2026, 1, 2), timezone="Europe/Berlin",
+        days=(NutritionDay(
+            date=date(2026, 1, 2), provider_key="synthetic-food", values=NutritionValues(
+                dietary_energy_kcal=Decimal("0"), protein_g=Decimal("42.50"),
+                carbohydrates_g=None, fat_g=None, fiber_g=None, sugar_g=None,
+                saturated_fat_g=None,
+            ),
+        ),),
+        evidence=(NutritionEvidence(
+            id="nutrition:2026-01-02:protein_g", date=date(2026, 1, 2),
+            provider_key="synthetic-food", metric="protein_g", value=Decimal("42.50"), unit="g",
+        ),),
+        next_after=None,
+    )
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("guessed_evidence", [False, True])
+def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, fallback: bool, guessed_evidence: bool,
+) -> None:
+    plan = _plan_connection(db, user)
+    if fallback:
+        api, _ = ProviderConnectionService(db, owner=user).put(
+            uuid4(), ProviderConnectionPut(
+                label="Synthetic API primary", provider_kind="openai_api",
+                model_id="synthetic-api-model", enabled=True, api_key=KEY,
+            ),
+        )
+        preferences = ExpertPreferencesService(db, owner=user).get()
+        for connection in (api, plan):
+            AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+                connection_id=connection.id, configuration_version=connection.configuration_version,
+                purpose="nutrition_chat", data_domains=preferences.data_domains,
+                include_meal_names=preferences.include_meal_names,
+                history=ConsentHistory(mode="all_available", start=None, end=None),
+                policy_version=CONSENT_POLICY_VERSION,
+            ))
+        routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
+            expected_configuration_version=0,
+            entries=(
+                AIRoutingEntryPut(connection_id=api.id, enabled=True),
+                AIRoutingEntryPut(connection_id=plan.id, enabled=True),
+            ),
+        ))
+        run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
+    else:
+        run_id = _queue_for_connection(db, user, plan)
+
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    monkeypatch.setattr(
+        runs.NutritionExpertToolExecutor, "execute",
+        lambda _self, call: ToolSuccess(call_id=call.call_id, payload=_page()),
+    )
+    if fallback:
+        def one_shot(kind, **kwargs):
+            assert kind == ProviderKind.OPENAI_API
+            assert "get_nutrition_days" not in kwargs["request"].system_instruction
+            raise GenerationFailure("temporary", fallback_safe=True)
+        monkeypatch.setattr(runs, "generate", one_shot)
+
+    sent: list[object] = []
+
+    def native_turn(grant, turn_request, timeout_seconds):
+        sent.append(turn_request)
+        assert grant.user_id == user.id
+        assert timeout_seconds <= 60
+        assert "get_nutrition_days" in turn_request.request.system_instruction
+        assert "Never copy or rephrase an assistant question from prior" in turn_request.request.system_instruction
+        assert len(turn_request.request.system_instruction.encode("utf-8")) <= 8_000
+        if len(sent) == 1:
+            return ToolTurnResult(
+                model_id=turn_request.request.model_id,
+                calls=(AIToolCall(
+                    call_id="call-1", name="get_nutrition_days",
+                    arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+                ),),
+                provider_state=AIProviderState(
+                    provider=ProviderKind.CHATGPT_PLAN,
+                    model_id=turn_request.request.model_id,
+                    payload_json=json.dumps({
+                        "version": 1,
+                        "owner": str(grant.user_id),
+                        "connection": str(grant.connection_id),
+                        "credential_version": grant.credential_version,
+                        "model": turn_request.request.model_id,
+                        "items": [{
+                            "id": "item-1", "type": "function_call", "status": "completed",
+                            "call_id": "call-1", "name": "get_nutrition_days",
+                            "arguments": '{"start":"2026-01-02","end":"2026-01-02"}',
+                        }],
+                    }),
+                ),
+            )
+        assert len(turn_request.exchanges) == 1
+        output = json.loads(turn_request.exchanges[0].outputs[0].content)
+        evidence = output["payload"]["evidence"][0]
+        assert evidence["id"] == "nutrition:tool:1:2026-01-02:protein_g"
+        return ToolTurnResult(
+            model_id=turn_request.request.model_id,
+            final=GenerationResult(
+                content=json.dumps({
+                    "text": "Protein was recorded.",
+                    "follow_up": ["Was ist dein Ziel?"],
+                    "suggested_messages": ["Ich möchte mein Gewicht halten."],
+                    "findings": [{
+                        "kind": "observation", "text": "The recorded amount was 42.50 g.",
+                        "evidence_ids": ["nutrition:tool:99:2026-01-02:protein_g" if guessed_evidence else evidence["id"]],
+                    }],
+                }),
+                model_id=turn_request.request.model_id,
+                finish_reason=FinishReason.SUCCESS,
+            ),
+        )
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    assert len(sent) == 2
+    for turn_request in sent:
+        schema = turn_request.request.response_schema
+        assert schema is not None and schema.name == "expert_answer"
+        assert schema.json_schema["required"] == list(schema.json_schema["properties"])
+        assert schema.json_schema["additionalProperties"] is False
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == ("failed" if guessed_evidence else "succeeded"), outcome.error_code
+    stored = db.get(runs.ExpertRun, (user.id, run_id))
+    assert stored is not None
+    saved = stored.context["tool_reads"]
+    assert len(saved) == 1
+    assert saved[0]["evidence"][0]["id"] == "nutrition:tool:1:2026-01-02:protein_g"
+    if guessed_evidence:
+        assert outcome.error_code == "invalid_evidence" and outcome.answer is None
+        return
+    assert outcome.answer is not None
+    assert outcome.answer.findings[0].evidence_ids == ("nutrition:tool:1:2026-01-02:protein_g",)
+    assert outcome.answer.follow_up == ("Was ist dein Ziel?",)
+    assert outcome.answer.suggested_messages == ("Ich möchte mein Gewicht halten.",)
+
+
+@pytest.mark.parametrize("change", ["cancel", "revoke", "preferences", "disconnect", "model", "timezone"])
+def test_native_tool_loop_rechecks_authorization_after_first_reply(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    plan = _plan_connection(db, user)
+    run_id = _queue_for_connection(db, user, plan)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    reads: list[bool] = []
+    monkeypatch.setattr(
+        runs.NutritionExpertToolExecutor, "execute",
+        lambda *_args: reads.append(True) or ToolSuccess(call_id="call-1", payload=_page()),
+    )
+    sent = 0
+
+    def mutate_authorization(grant) -> None:
+        if change == "cancel":
+            runs.ExpertRunService(db, owner=user).cancel(run_id)
+        elif change == "revoke":
+            run = db.get(ExpertRun, (user.id, run_id))
+            assert run is not None
+            AIConsentService(db, owner=user).revoke(run.consent_id)
+        elif change == "preferences":
+            current = ExpertPreferencesService(db, owner=user).get()
+            ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+                data_domains=current.data_domains,
+                include_meal_names=not current.include_meal_names,
+            ))
+        elif change == "disconnect":
+            credential = db.get(SubscriptionCredential, (user.id, plan.id))
+            assert credential is not None
+            credential.state, credential.encrypted_tokens, credential.expires_at = "disconnected", None, None
+            credential.credential_version += 1
+            db.commit()
+        elif change == "model":
+            connection = db.get(AIProviderConnection, (user.id, plan.id))
+            assert connection is not None
+            connection.model_id = "changed-plan-model"
+            connection.configuration_version += 1
+            db.commit()
+        elif change == "timezone":
+            user.timezone = "UTC"
+            db.commit()
+
+    def native_turn(grant, turn_request, _timeout):
+        nonlocal sent
+        sent += 1
+        if sent == 1:
+            mutate_authorization(grant)
+            return _call_turn(grant, turn_request.request.model_id)
+        return ToolTurnResult(model_id=turn_request.request.model_id, final=_success())
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert sent == 1
+    assert reads == []
+    if change == "cancel":
+        assert outcome.state == "cancelled"
+    else:
+        assert outcome.state == "failed"
+
+
+def _call_turn(grant, model_id: str) -> ToolTurnResult:
+    return ToolTurnResult(
+        model_id=model_id,
+        calls=(AIToolCall(
+            call_id="call-1", name="get_nutrition_days",
+            arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+        ),),
+        provider_state=AIProviderState(
+            provider=ProviderKind.CHATGPT_PLAN,
+            model_id=model_id,
+            payload_json=json.dumps({
+                "version": 1, "owner": str(grant.user_id), "connection": str(grant.connection_id),
+                "credential_version": grant.credential_version, "model": model_id,
+                "items": [{
+                    "id": "item-1", "type": "function_call", "status": "completed",
+                    "call_id": "call-1", "name": "get_nutrition_days",
+                    "arguments": '{"start":"2026-01-02","end":"2026-01-02"}',
+                }],
+            }),
+        ),
+    )
+
+
+def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _plan_connection(db, user)
+    run_id = _queue_for_connection(db, user, plan)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    reads = 0
+
+    def read(_self, call):
+        nonlocal reads
+        reads += 1
+        current = ExpertPreferencesService(db, owner=user).get()
+        ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+            data_domains=current.data_domains,
+            include_meal_names=not current.include_meal_names,
+        ))
+        return ToolSuccess(call_id=call.call_id, payload=_page())
+
+    monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", read)
+    sent = 0
+
+    def native_turn(grant, turn_request, _timeout):
+        nonlocal sent
+        sent += 1
+        return _call_turn(grant, turn_request.request.model_id)
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == "failed"
+    assert reads == sent == 1
+    stored = db.get(ExpertRun, (user.id, run_id))
+    assert stored is not None and not stored.context.get("tool_reads")
+
+
+def test_route_change_after_first_plan_reply_blocks_tool_read(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _plan_connection(db, user)
+    api, _ = ProviderConnectionService(db, owner=user).put(
+        uuid4(), ProviderConnectionPut(
+            label="Synthetic API backup", provider_kind="openai_api",
+            model_id="synthetic-api-model", enabled=True, api_key=KEY,
+        ),
+    )
+    preferences = ExpertPreferencesService(db, owner=user).get()
+    for connection in (api, plan):
+        AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+            connection_id=connection.id, configuration_version=connection.configuration_version,
+            purpose="nutrition_chat", data_domains=preferences.data_domains,
+            include_meal_names=preferences.include_meal_names,
+            history=ConsentHistory(mode="all_available", start=None, end=None),
+            policy_version=CONSENT_POLICY_VERSION,
+        ))
+    routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
+                 AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
+    ))
+    run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    monkeypatch.setattr(
+        runs.NutritionExpertToolExecutor, "execute",
+        lambda *_args: pytest.fail("a changed route must prevent the canonical read"),
+    )
+    monkeypatch.setattr(
+        runs, "generate",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True)),
+    )
+    sent = 0
+
+    def native_turn(grant, turn_request, _timeout):
+        nonlocal sent
+        sent += 1
+        current = AIRoutingService(db, owner=user).get()
+        AIRoutingService(db, owner=user).put(AIRoutingPut(
+            expected_configuration_version=current.configuration_version,
+            entries=(AIRoutingEntryPut(connection_id=plan.id, enabled=True),
+                     AIRoutingEntryPut(connection_id=api.id, enabled=True)),
+        ))
+        return _call_turn(grant, turn_request.request.model_id)
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert sent == 1 and outcome.state == "failed"
+
+
+@pytest.mark.parametrize("failure", ["partial_chain", "malformed_initial"])
+def test_native_tool_failure_never_falls_back_after_chain_or_bad_envelope(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    plan = _plan_connection(db, user)
+    api, _ = ProviderConnectionService(db, owner=user).put(
+        uuid4(), ProviderConnectionPut(
+            label="Synthetic API backup", provider_kind="openai_api",
+            model_id="synthetic-api-model", enabled=True, api_key=KEY,
+        ),
+    )
+    preferences = ExpertPreferencesService(db, owner=user).get()
+    for connection in (plan, api):
+        AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+            connection_id=connection.id, configuration_version=connection.configuration_version,
+            purpose="nutrition_chat", data_domains=preferences.data_domains,
+            include_meal_names=preferences.include_meal_names,
+            history=ConsentHistory(mode="all_available", start=None, end=None),
+            policy_version=CONSENT_POLICY_VERSION,
+        ))
+    routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=(AIRoutingEntryPut(connection_id=plan.id, enabled=True),
+                 AIRoutingEntryPut(connection_id=api.id, enabled=True)),
+    ))
+    run_id = _queue_for_connection(db, user, plan, route_version=routing.configuration_version)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    monkeypatch.setattr(runs, "generate", lambda *_args, **_kwargs: pytest.fail("unsafe fallback"))
+    sent = 0
+
+    def native_turn(grant, turn_request, _timeout):
+        nonlocal sent
+        sent += 1
+        if failure == "partial_chain" and sent == 2:
+            raise SubscriptionGenerationFailure("temporary", fallback_safe=True)
+        result = _call_turn(grant, turn_request.request.model_id)
+        if failure == "malformed_initial":
+            return result.model_copy(update={
+                "provider_state": AIProviderState(
+                    provider=ProviderKind.CHATGPT_PLAN,
+                    model_id=turn_request.request.model_id,
+                    payload_json="{}",
+                ),
+            })
+        return result
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == "failed"
+    assert sent == (2 if failure == "partial_chain" else 1)
+
+
+def _batch_turn(grant, model_id: str, round_number: int, count: int = 4) -> ToolTurnResult:
+    calls = tuple(AIToolCall(
+        call_id=f"call-{round_number}-{index}", name="get_nutrition_days",
+        arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+    ) for index in range(count))
+    items = [
+        {"id": f"item-{call.call_id}", "type": "function_call", "status": "completed",
+         "call_id": call.call_id, "name": call.name, "arguments": call.arguments_json}
+        for call in calls
+    ]
+    return ToolTurnResult(
+        model_id=model_id, calls=calls,
+        provider_state=AIProviderState(provider=ProviderKind.CHATGPT_PLAN, model_id=model_id, payload_json=json.dumps({
+            "version": 1, "owner": str(grant.user_id), "connection": str(grant.connection_id),
+            "credential_version": grant.credential_version, "model": model_id, "items": items,
+        })),
+    )
+
+
+def _loop_request() -> GenerationRequest:
+    return GenerationRequest(
+        model_id="synthetic-model", system_instruction="Synthetic bounded verification.",
+        messages=(AIMessage(role="user", content="Synthetic test"),),
+    )
+
+
+@pytest.mark.parametrize("final_answer", [False, True])
+def test_three_full_rounds_allow_final_but_never_a_fourth_read_round(monkeypatch, final_answer) -> None:
+    grant = _grant()
+    sends, reads, snapshots = [], [], []
+
+    def native_turn(grant, request, timeout):
+        sends.append(timeout)
+        if final_answer and len(sends) == 4:
+            return ToolTurnResult(model_id=request.request.model_id, final=_success())
+        return _batch_turn(grant, request.request.model_id, len(sends))
+
+    def execute(call):
+        reads.append(call.call_id)
+        return ToolSuccess(call_id=call.call_id, payload=_page())
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    kwargs = dict(timeout_seconds=60, authorize_send=lambda items: snapshots.extend(items),
+                  authorize_read=lambda: None, execute_call=execute)
+    if final_answer:
+        final, evidence_ids = expert_tools.execute_subscription_tool_turns(grant, _loop_request(), **kwargs)
+        assert final.finish_reason == FinishReason.SUCCESS
+        assert len(evidence_ids) == 12
+    else:
+        with pytest.raises(expert_tools.ToolLoopFailure) as error:
+            expert_tools.execute_subscription_tool_turns(grant, _loop_request(), **kwargs)
+        assert error.value.code == "tool_limit" and not error.value.fallback_safe
+    assert len(sends) == 4 and len(reads) == len(set(reads)) == 12
+    assert len(snapshots) == 12 and max(sends) <= 60
+    assert len({item["evidence"][0]["id"] for item in snapshots}) == 12
+    assert all(item["days"][0]["values"]["dietary_energy_kcal"] == "0" for item in snapshots)
+
+
+def test_aggregate_tool_output_cap_prevents_another_send(monkeypatch) -> None:
+    grant = _grant()
+    sends = []
+    snapshots = []
+    page = _page()
+    # Each individual result stays below 64KiB; four together exceed 128KiB.
+    provider = "synthetic-" + "p" * 18000
+    large_page = page.model_copy(update={
+        "days": tuple(day.model_copy(update={"provider_key": provider}) for day in page.days),
+        "evidence": tuple(item.model_copy(update={"provider_key": provider}) for item in page.evidence),
+    })
+
+    def native_turn(grant, request, _timeout):
+        sends.append(True)
+        return _batch_turn(grant, request.request.model_id, len(sends))
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    with pytest.raises(expert_tools.ToolLoopFailure) as error:
+        expert_tools.execute_subscription_tool_turns(
+            grant, _loop_request(), timeout_seconds=60,
+            authorize_send=lambda items: snapshots.extend(items), authorize_read=lambda: None,
+            execute_call=lambda call: ToolSuccess(call_id=call.call_id, payload=large_page),
+        )
+    assert error.value.code == "tool_output_too_large" and not error.value.fallback_safe
+    assert len(sends) == 1 and snapshots == []
+
+
+def test_inherited_absolute_deadline_bounds_timeout_and_blocks_resend_after_read(monkeypatch) -> None:
+    grant = _grant()
+    clock = [100.0]
+    timeouts = []
+    monkeypatch.setattr(expert_tools.time, "monotonic", lambda: clock[0])
+
+    def native_turn(grant, request, timeout):
+        timeouts.append(timeout)
+        return _batch_turn(grant, request.request.model_id, 1, count=1)
+
+    def execute(call):
+        clock[0] = 126.0
+        return ToolSuccess(call_id=call.call_id, payload=_page())
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    with pytest.raises(expert_tools.ToolLoopFailure) as error:
+        expert_tools.execute_subscription_tool_turns(
+            grant, _loop_request(), timeout_seconds=60, deadline=125.0,
+            authorize_send=lambda _items: None, authorize_read=lambda: None, execute_call=execute,
+        )
+    assert error.value.code == "provider_deadline" and not error.value.fallback_safe
+    assert timeouts == [25]
+
+
+def test_already_expired_absolute_deadline_sends_nothing(monkeypatch) -> None:
+    monkeypatch.setattr(expert_tools.time, "monotonic", lambda: 125.0)
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", lambda *_a: pytest.fail("expired send"))
+    with pytest.raises(expert_tools.ToolLoopFailure) as error:
+        expert_tools.execute_subscription_tool_turns(
+            _grant(), _loop_request(), timeout_seconds=60, deadline=125.0,
+            authorize_send=lambda _items: None, authorize_read=lambda: pytest.fail("expired read"),
+            execute_call=lambda _call: pytest.fail("expired read"),
+        )
+    assert error.value.code == "provider_deadline"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_nutrition_excluded_subscription_uses_one_shot_without_tool_hint(db, user, monkeypatch, fallback) -> None:
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(data_domains=("targets",), include_meal_names=False))
+    plan = _plan_connection(db, user)
+    route_version = None
+    if fallback:
+        route = AIRoutingService(db, owner=user).put(AIRoutingPut(
+            expected_configuration_version=0,
+            entries=(AIRoutingEntryPut(connection_id=plan.id, enabled=True),),
+        ))
+        route_version = route.configuration_version
+    run_id = _queue_for_connection(db, user, plan, route_version=route_version)
+    monkeypatch.setattr(runs, "ContextBuilder", lambda *_a, **_kw: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())))
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", lambda *_a: pytest.fail("nutrition excluded"))
+    monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", lambda *_a: pytest.fail("nutrition excluded"))
+    sends = []
+
+    def one_shot(kind, **kwargs):
+        assert kind == ProviderKind.CHATGPT_PLAN
+        assert "get_nutrition_days" not in kwargs["request"].system_instruction
+        assert kwargs["subscription_grant"].user_id == user.id
+        schema = kwargs["request"].response_schema
+        assert schema is not None and schema.name == "expert_answer"
+        assert schema.json_schema["required"] == list(schema.json_schema["properties"])
+        assert schema.json_schema["additionalProperties"] is False
+        sends.append(True)
+        return _success(json.dumps({"text": "Synthetic general guidance", "findings": []}))
+
+    monkeypatch.setattr(runs, "generate", one_shot)
+    runs.execute_run(user.id, run_id)
+    assert sends == [True]
+    assert runs.ExpertRunService(db, owner=user).get_run(run_id).state == "succeeded"

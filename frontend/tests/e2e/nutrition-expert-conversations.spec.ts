@@ -98,6 +98,8 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   expect((await routing).ok()).toBe(true)
 
   const runRequests: { url: string; payload: Record<string, unknown> }[] = []
+  let apiRequests = 0
+  page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/v1/')) apiRequests++ })
   page.on('request', request => {
     if (request.method() === 'PUT' && /\/turns\/[^/]+$/.test(new URL(request.url()).pathname)) runRequests.push({ url: request.url(), payload: request.postDataJSON() })
   })
@@ -118,19 +120,66 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.locator('textarea').press('Enter')
   await page.getByRole('dialog').getByRole('button', { name: 'Freigeben und starten', exact: true }).click()
   await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.legacy-follow-up')).toHaveText('Was ist dein Ziel?')
+  await expect(page.locator('.follow-ups button')).toHaveText(['Ich möchte mein Gewicht halten.'])
   await expect(page.locator('.conversation-header h2')).toHaveText('Ballaststoffzufuhr')
   expect(runRequests).toHaveLength(1)
   expect(runRequests[0]!.payload.routing_configuration_version).toBeGreaterThan(0)
   expect(runRequests[0]!.payload).not.toHaveProperty('start')
   expect(runRequests[0]!.payload).not.toHaveProperty('user_id')
+  const requestsBeforeSuggestion = apiRequests
+  await page.getByRole('button', { name: 'Ich möchte mein Gewicht halten.' }).click()
+  await expect(page.locator('textarea')).toHaveValue('Ich möchte mein Gewicht halten.')
+  expect(apiRequests).toBe(requestsBeforeSuggestion)
+  await page.locator('textarea').fill('Ich möchte mein Gewicht halten und meine Routine stabilisieren.')
+  expect(apiRequests).toBe(requestsBeforeSuggestion)
+  await page.locator('textarea').press('Enter')
+  await expect(page.locator('.answer-text')).toHaveCount(2)
+  expect(runRequests).toHaveLength(2)
   await page.reload()
-  await expect(page.locator('.answer-text')).toHaveCount(1)
-  expect(runRequests).toHaveLength(1)
+  await expect(page.locator('.answer-text')).toHaveCount(2)
+  expect(runRequests).toHaveLength(2)
+
+  // Hold only the displayed read state pending; never dispatch another request.
+  const pendingHistory = '**/api/v1/expert/conversations/*/turns?**'
+  const pendingRun = '**/api/v1/expert/runs/*'
+  await page.route(pendingHistory, async route => {
+    const response = await route.fetch()
+    const body = await response.json() as { items: Array<Record<string, unknown>> }
+    await route.fulfill({ response, json: { ...body, items: body.items.map((item, index) => index === 0 ? { ...item, state: 'running', answer: null } : item) } })
+  })
+  await page.route(pendingRun, async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), state: 'running', answer: null } })
+  })
+  try {
+    await page.reload()
+    const indicator = page.locator('.typing-indicator[role="status"]')
+    await expect(indicator.locator('.sr-only')).toHaveText('Die Antwort wird erstellt …')
+    await expect(indicator.locator('.typing-dots')).toHaveAttribute('aria-hidden', 'true')
+    const dot = indicator.locator('.typing-dot').first()
+    for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+      await page.emulateMedia({ reducedMotion })
+      await expect.poll(() => dot.evaluate(element => element.getAnimations().length)).toBe(1)
+      const initial = await dot.evaluate(element => ({ time: Number(element.getAnimations()[0]!.currentTime), opacity: getComputedStyle(element).opacity }))
+      await expect.poll(() => dot.evaluate(element => Number(element.getAnimations()[0]!.currentTime))).toBeGreaterThan(initial.time)
+      await expect.poll(() => dot.evaluate(element => getComputedStyle(element).opacity), { intervals: [50, 100, 150] }).not.toBe(initial.opacity)
+      if (reducedMotion === 'reduce') expect(await dot.evaluate(element => getComputedStyle(element).transform)).toBe('none')
+    }
+    expect(runRequests).toHaveLength(2)
+  } finally {
+    await page.unroute(pendingHistory)
+    await page.unroute(pendingRun)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  await page.reload()
+  await expect(page.locator('.typing-indicator')).toHaveCount(0)
+  await expect(page.locator('.answer-text')).toHaveCount(2)
 
   await page.locator('textarea').fill('synthetische Zeile')
   await page.locator('textarea').press('Shift+Enter')
   await expect(page.locator('textarea')).toHaveValue('synthetische Zeile\n')
-  expect(runRequests).toHaveLength(1)
+  expect(runRequests).toHaveLength(2)
   await page.locator('textarea').fill('Bitte besprich dieses synthetische Dokument.')
   const uploaded = page.waitForRequest(request => request.method() === 'PUT' && /\/attachments\/[^/]+$/.test(new URL(request.url()).pathname))
   await page.locator('textarea').evaluate(target => {
@@ -149,12 +198,12 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.locator('textarea').press('Enter')
   await expect(page.getByRole('dialog')).toContainText('Anhänge')
   await page.getByRole('dialog').getByRole('button', { name: 'Freigeben und starten', exact: true }).click()
-  await expect(page.locator('.answer-text')).toHaveCount(2)
-  expect(runRequests).toHaveLength(2)
-  expect(runRequests[1]!.payload.attachment_ids).toHaveLength(4)
+  await expect(page.locator('.answer-text')).toHaveCount(3)
+  expect(runRequests).toHaveLength(3)
+  expect(runRequests[2]!.payload.attachment_ids).toHaveLength(4)
   await page.reload()
   await expect(page.locator('.sent-attachments')).toContainText('synthetischer-bericht-4.pdf')
-  expect(runRequests).toHaveLength(2)
+  expect(runRequests).toHaveLength(3)
 
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await page.getByRole('button', { name: /Chat starten/ }).click()
@@ -162,7 +211,7 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.locator('textarea').press('Enter')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.locator('.answer-text')).toHaveCount(1)
-  expect(runRequests).toHaveLength(3)
+  expect(runRequests).toHaveLength(4)
 
   await page.locator('textarea').fill('synthetic-cancel')
   await page.locator('textarea').press('Enter')
@@ -170,16 +219,16 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.expert-transcript')).toContainText('Antwort abgebrochen')
   await page.reload()
   await expect(page.locator('.expert-transcript')).toContainText('Antwort abgebrochen')
-  expect(runRequests).toHaveLength(4)
-  expect(new Set(runRequests.map(request => request.url)).size).toBe(4)
+  expect(runRequests).toHaveLength(5)
+  expect(new Set(runRequests.map(request => request.url)).size).toBe(5)
 
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await expect(page.locator('.expert-history')).toContainText('Ballaststoffzufuhr')
   await page.getByRole('button', { name: /Analyse starten/ }).click()
   await expect(page.locator('.answer-text')).toHaveCount(1)
   await expect(page.locator('.conversation-header h2')).toContainText('Analyse -- ')
-  expect(runRequests).toHaveLength(5)
-  expect(runRequests[4]!.payload.kind).toBe('analysis')
+  expect(runRequests).toHaveLength(6)
+  expect(runRequests[5]!.payload.kind).toBe('analysis')
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await expect(page.locator('.history-item')).toHaveCount(3)
   const chatId = new URL(chatUrl).searchParams.get('conversation')
@@ -190,5 +239,5 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.history-item')).toHaveCount(2)
   await page.goto(chatUrl)
   await expect(page.getByRole('alert')).toBeVisible()
-  expect(runRequests).toHaveLength(5)
+  expect(runRequests).toHaveLength(6)
 })

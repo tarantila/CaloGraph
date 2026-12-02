@@ -12,7 +12,7 @@ from pydantic import SecretStr
 
 import app.ai.outbound as outbound
 import app.ai.subscription_generation as generation
-from app.ai.contracts import AIMedia, AIMessage, FinishReason, GenerationRequest
+from app.ai.contracts import AIMedia, AIMessage, FinishReason, GenerationRequest, ResponseSchema
 from app.ai.outbound import OutboundError
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_device_contracts import SubscriptionGrant
@@ -188,6 +188,48 @@ def test_subscription_generation_maps_image_and_pdf_to_inline_responses_media(mo
         {"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,cGRm"},
     ]
     assert captured["timeout"] == 20
+
+
+def test_subscription_generation_sends_only_explicit_private_json_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class Context:
+        def __enter__(self):
+            return iter([_sse(_terminal_event(output=[_message('{"answer":"ok"}')]))])
+
+        def __exit__(self, *_args):
+            return False
+
+    def transport(_token, _workspace, body, *, timeout_seconds):
+        captured["body"] = json.loads(body)
+        return Context()
+
+    monkeypatch.setattr(generation, "fetch_chatgpt_subscription_events", transport)
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": False}
+    request = _request().model_copy(update={
+        "response_schema": ResponseSchema(name="expert_answer", json_schema=schema),
+    })
+    generation.generate_subscription(_grant(), request, 10)
+    assert captured["body"]["text"] == {"format": {
+        "type": "json_schema", "name": "expert_answer", "strict": True, "schema": schema,
+    }}
+    assert "text" not in generation._validated_inputs(_request())[0].model_dump()
+
+
+@pytest.mark.parametrize("schema", [
+    {"x": "x" * 16_385},
+    {"x": [[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]},
+])
+def test_invalid_response_schema_is_rejected_before_io(monkeypatch: pytest.MonkeyPatch, schema) -> None:
+    with pytest.raises(ValueError):
+        ResponseSchema(name="expert_answer", json_schema=schema)
+    monkeypatch.setattr(generation, "fetch_chatgpt_subscription_events", lambda *_a, **_kw: pytest.fail("must not send"))
+    forged = _request().model_copy(update={
+        "response_schema": ResponseSchema.model_construct(name="expert_answer", json_schema=schema),
+    })
+    with pytest.raises(generation.SubscriptionGenerationFailure) as failure:
+        generation.generate_subscription(_grant(), forged, 10)
+    assert failure.value.code == "invalid_request"
 
 
 def test_empty_terminal_reconstructs_only_ordered_completed_output_items(monkeypatch: pytest.MonkeyPatch) -> None:

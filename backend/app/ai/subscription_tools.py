@@ -272,6 +272,16 @@ def generate_subscription_turn(grant: _PrivateSubscriptionGrant, request: ToolTu
             "include": ["reasoning.encrypted_content"], "tools": _tools_payload(checked.tools),
             "tool_choice": "auto", "parallel_tool_calls": False,
         }
+        if generation.response_schema is not None:
+            descriptor = generation.response_schema
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": descriptor.name,
+                    "strict": True,
+                    "schema": descriptor.json_schema,
+                },
+            }
         if _contains_private_value(payload, private_values):
             raise ValueError
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

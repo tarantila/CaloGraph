@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, cast
 
 from pydantic import (
     BaseModel,
@@ -106,11 +106,41 @@ class AIMessage(_Contract):
         return self
 
 
+class ResponseSchema(_Contract):
+    """Private bounded schema request for adapters that explicitly support it."""
+
+    name: Annotated[str, StringConstraints(
+        min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$",
+    )]
+    json_schema: dict[str, JsonValue] = Field(repr=False)
+
+    @field_validator("json_schema")
+    @classmethod
+    def bounded_schema(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        try:
+            encoded = json.dumps(
+                value, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+            ).encode("utf-8")
+            copied = json.loads(encoded)
+        except (TypeError, ValueError, UnicodeEncodeError) as exc:
+            raise ValueError("response schema must be bounded JSON metadata") from exc
+        def depth(item: JsonValue) -> int:
+            if isinstance(item, dict):
+                return 1 + max((depth(child) for child in item.values()), default=0)
+            if isinstance(item, list):
+                return 1 + max((depth(child) for child in item), default=0)
+            return 0
+        if len(encoded) > 16_384 or depth(copied) > 16:
+            raise ValueError("response schema exceeds its bounds")
+        return cast(dict[str, JsonValue], copied)
+
+
 class GenerationRequest(_Contract):
     system_instruction: str = Field(min_length=1, max_length=8_000, repr=False)
     messages: tuple[AIMessage, ...] = Field(min_length=1, max_length=32)
     model_id: str = Field(min_length=1, max_length=200)
     max_output_tokens: int = Field(default=1_024, ge=1, le=16_384)
+    response_schema: ResponseSchema | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def bounded_media(self) -> GenerationRequest:

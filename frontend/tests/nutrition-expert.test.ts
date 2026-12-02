@@ -5,8 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }))
 vi.mock('../src/api', () => ({ api: apiMock, ApiError: class ApiError extends Error {
   constructor(message: string, public status: number, public requestId?: string, public retryAfter?: string, public problemType?: string) { super(message) }
-} }))
-import { ApiError } from '../src/api'
+}, ApiTransportError: class ApiTransportError extends Error {} }))
+import { ApiError, ApiTransportError } from '../src/api'
 import { setLocale } from '../src/i18n'
 import type { AIConsentPut, AttachmentView, ConversationView, ExpertSetup, RunPut, RunView } from '../src/generated/ai-contracts'
 import NutritionExpertView from '../src/views/NutritionExpertView.vue'
@@ -15,6 +15,7 @@ import { setAuthenticatedIdentity } from '../src/auth-session'
 
 const connection = { id: 'connection-1', provider_kind: 'local' as const, label: 'Synthetic provider', model_id: 'synthetic-model', base_url: 'http://synthetic.invalid/v1', enabled: true, has_credential: false, configuration_version: 3, timeout_seconds: 30, created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }
 let state: ExpertSetup
+let activeRun: ExpertSetup['active_run'] = null
 let grants: Record<string, object>
 let conversations: ConversationView[]
 let turns: RunView[]
@@ -60,7 +61,7 @@ function savedRun(id: string, payload: RunPut): RunView {
   return { ...payload, id, conversation_id: conversations[0]!.id, state: 'succeeded', error_code: null, provider_kind: 'local', model_id: 'synthetic-model', created_at: '2026-11-14T01:00:00Z', dispatched_at: '2026-11-14T01:00:00Z', finished_at: '2026-11-14T01:00:01Z', coverage_start: '2020-01-01', coverage_end: '2026-11-14', answer: { text: 'Synthetic response <script>unsafe</script>', findings: [{ kind: 'observation', text: 'Grounded finding', evidence_ids: ['nutrition:day:2026-11-14'] }] } }
 }
 beforeEach(() => {
-  setLocale('en'); wrappers = []; conversations = []; turns = []; delivered = []; grants = {}; attachments = []; pagedHistory = false; releaseConversationList = null; conversationListRequestCount = 0; nextUploadFailure = undefined; lostResponse = false
+  setLocale('en'); wrappers = []; conversations = []; turns = []; activeRun = null; delivered = []; grants = {}; attachments = []; pagedHistory = false; releaseConversationList = null; conversationListRequestCount = 0; nextUploadFailure = undefined; lostResponse = false
   state = { connection, generation_available: true, consent: null, preferences: { data_domains: ['nutrition', 'targets', 'weight', 'activity', 'profile', 'health_context'], include_meal_names: true, configuration_version: 1 } }
   nextUploadFailure = undefined
   apiMock.mockReset()
@@ -70,7 +71,7 @@ beforeEach(() => {
       const purpose = new URL(path, 'http://synthetic.invalid').searchParams.get('mode') === 'analysis' ? 'nutrition_check_in' : 'nutrition_chat'
       const requestedAttachments = new URL(path, 'http://synthetic.invalid').searchParams.get('include_attachments') === 'true'
       const saved = grants[purpose] as { include_attachments?: boolean } | undefined
-      return { ...state, consent: saved && (!requestedAttachments || saved.include_attachments) ? saved : null }
+      return { ...state, active_run: activeRun, consent: saved && (!requestedAttachments || saved.include_attachments) ? saved : null }
     }
     if (path.startsWith('/expert/conversations?')) {
       conversationListRequestCount++
@@ -93,7 +94,12 @@ beforeEach(() => {
       if (lostResponse) { lostResponse = false; throw new Error('Transport failure') }
       return run
     }
-    if (path.startsWith('/expert/runs/')) return turns.find(item => item.id === path.split('/').at(-1)) ?? Promise.reject(new Error('Missing'))
+    if (path.startsWith('/expert/runs/')) {
+      const run = turns.find(item => item.id === path.split('/').at(-1))
+      if (!run) return Promise.reject(new Error('Missing'))
+      if (!['queued', 'running'].includes(run.state) && activeRun?.id === run.id) activeRun = null
+      return run
+    }
     if (/\/attachments\//.test(path)) {
       const id = path.split('/').at(-1)!
       if (options?.method === 'PUT') {
@@ -111,7 +117,8 @@ beforeEach(() => {
         return { items: recent ? [recent] : [], next_before: { created_at: '2026-11-13T00:00:00Z', id: 'older-cursor' } }
       }
       if (pagedHistory) return { items: turns.filter(item => item.id === 'older'), next_before: null }
-      return { items: [...turns].reverse(), next_before: null }
+      const conversationId = path.split('/')[3]
+      return { items: turns.filter(item => item.conversation_id === conversationId).reverse(), next_before: null }
     }
     if (path.startsWith('/expert/conversations/')) {
       const id = path.split('/').at(-1)!
@@ -125,6 +132,237 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(wrapper => wrapper.unmount()); setAuthenticatedIdentity(null); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('Nutrition Expert chat', () => {
+  it('keeps the draft editable and waits for another conversation without showing its messages or resending', async () => {
+    vi.useFakeTimers()
+    conversations = [
+      { id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' },
+      { id: 'other-conversation', mode: 'chat', created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z' },
+    ]
+    const otherTurn = { ...savedRun('other-run', { kind: 'chat', message: 'private other message', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), conversation_id: 'other-conversation', state: 'running' as const, answer: null }
+    turns = [otherTurn]
+    activeRun = { id: otherTurn.id, conversation_id: otherTurn.conversation_id, state: 'running' }
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    try {
+      expect(wrapper.get('.expert-active-run-notice').text()).toContain('another conversation')
+      expect(wrapper.find('.expert-active-run-notice a').attributes('href')).toContain('other-conversation')
+      expect(wrapper.get('textarea').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).not.toContain('private other message')
+      await wrapper.get('textarea').setValue('Draft while waiting')
+      await wrapper.get('form').trigger('submit')
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(0)
+
+      turns[0] = { ...otherTurn, state: 'succeeded', answer: { text: 'private other answer' } }
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.find('.expert-active-run-notice').exists()).toBe(false)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft while waiting')
+      expect(wrapper.get('button.composer-send').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).not.toContain('private other answer')
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('treats the exact active-run conflict as an unsent draft and performs no automatic retry', async () => {
+    conversations = [{ id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: true, connection_id: connection.id }
+    const implementation = apiMock.getMockImplementation()!
+    let rejected = false
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT' && !rejected) {
+        rejected = true
+        activeRun = { id: 'active-other-run', conversation_id: 'other-conversation', state: 'running' }
+        throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:expert-run-active')
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    await wrapper.get('textarea').setValue('Keep this unsent')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(wrapper.get('.expert-active-run-notice').text()).toContain('another conversation')
+    expect(wrapper.get('textarea').element).toHaveProperty('value', 'Keep this unsent')
+    expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(1)
+    expect(apiMock.mock.calls.some(([path]) => String(path) === '/expert/runs/undefined')).toBe(false)
+  })
+
+  it.each(['preflight', 'conflict'] as const)('synchronizes a run started in the same conversation during %s without sending the draft', async stage => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: true, connection_id: connection.id }
+    const sameRun: RunView = { ...savedRun('same-tab-race', { kind: 'chat', message: 'Started in the other tab', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), conversation_id: 'current-conversation', state: 'running', answer: null }
+    let armed = false
+    const implementation = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      const preflight = stage === 'preflight' && path.startsWith('/expert/setup')
+      const conflict = stage === 'conflict' && /\/turns\//.test(path) && options?.method === 'PUT'
+      if (armed && (preflight || conflict)) {
+        armed = false
+        activeRun = { id: sameRun.id, conversation_id: sameRun.conversation_id, state: 'running' }
+        turns = [sameRun]
+        if (conflict) throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:expert-run-active')
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    try {
+      armed = true
+      await wrapper.get('textarea').setValue('My unsent draft')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      expect(wrapper.text()).toContain('Started in the other tab')
+      expect(wrapper.find('button[aria-label="Cancel response"]').exists()).toBe(true)
+      expect(wrapper.find('.expert-active-run-notice').exists()).toBe(false)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'My unsent draft')
+      const expected = stage === 'conflict' ? 1 : 0
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(expected)
+      turns = [{ ...sameRun, state: 'succeeded', answer: { text: 'Completed in the same conversation' } }]
+      activeRun = null
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.get('.answer-text').text()).toBe('Completed in the same conversation')
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'My unsent draft')
+      expect(wrapper.get('.composer-send').attributes('disabled')).toBeUndefined()
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(expected)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each(['setup', 'send'] as const)('shows a neutral account-busy message for a pre-claim 409 during %s', async stage => {
+    conversations = [{ id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: true, connection_id: connection.id }
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    const implementation = apiMock.getMockImplementation()!
+    let rejected = false
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      const shouldReject = stage === 'setup'
+        ? path.startsWith('/expert/setup?')
+        : /\/turns\//.test(path) && options?.method === 'PUT'
+      if (shouldReject && !rejected) {
+        rejected = true
+        throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy')
+      }
+      return implementation(path, options)
+    })
+    await wrapper.get('textarea').setValue('Draft survives account busy')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(wrapper.text()).toContain('CaloGraph is busy with another account operation')
+    expect(wrapper.text()).not.toContain('Check your settings')
+    expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft survives account busy')
+    expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(stage === 'setup' ? 0 : 1)
+  })
+
+  it('synchronizes a same-conversation active run that was missing from the loaded turn page', async () => {
+    conversations = [{ id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const currentRun = { ...savedRun('same-run', { kind: 'chat', message: 'Current-tab request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), conversation_id: 'current-conversation', state: 'running' as const, answer: null }
+    turns = [currentRun]
+    activeRun = { id: currentRun.id, conversation_id: currentRun.conversation_id, state: 'running' }
+    const implementation = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.includes('/turns?')) return { items: [], next_before: null }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    expect(apiMock.mock.calls.some(([path]) => path === '/expert/runs/same-run')).toBe(true)
+    expect(wrapper.text()).toContain('Current-tab request')
+    expect(wrapper.find('.expert-active-run-notice').exists()).toBe(false)
+    expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(0)
+  })
+
+  it.each(['account switch', 'conversation navigation', 'unmount'] as const)(
+    'ignores a late other-conversation status response after %s', async scenario => {
+      vi.useFakeTimers()
+      conversations = [
+        { id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' },
+        { id: 'other-conversation', mode: 'chat', created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z' },
+        { id: 'third-conversation', mode: 'chat', created_at: '2026-11-12T00:00:00Z', updated_at: '2026-11-12T00:00:00Z' },
+      ]
+      const otherTurn = { ...savedRun('late-other-run', { kind: 'chat', message: 'private other message', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), conversation_id: 'other-conversation', state: 'running' as const, answer: null }
+      turns = [otherTurn]
+      activeRun = { id: otherTurn.id, conversation_id: otherTurn.conversation_id, state: 'running' }
+      let resolveStatus: ((value: RunView) => void) | undefined
+      const implementation = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((path: string, options?: RequestInit) => {
+        if (path === '/expert/runs/late-other-run') return new Promise<RunView>(resolve => { resolveStatus = resolve })
+        return implementation(path, options)
+      })
+      const { wrapper, router } = await mounted('?conversation=current-conversation')
+      try {
+        vi.advanceTimersByTime(700)
+        await flushPromises()
+        expect(resolveStatus).toBeDefined()
+        if (scenario === 'account switch') {
+          useAuthStore().user = { ...useAuthStore().user!, id: 'different-owner' }
+          setAuthenticatedIdentity('different-owner')
+          await flushPromises()
+        } else if (scenario === 'conversation navigation') {
+          await router.push({ query: { conversation: 'third-conversation' } })
+          await flushPromises()
+        } else {
+          wrapper.unmount()
+        }
+        resolveStatus?.(otherTurn)
+        await flushPromises()
+        expect(wrapper.text()).not.toContain('private other message')
+        expect(wrapper.text()).not.toContain('private other answer')
+      } finally { wrapper.unmount(); vi.useRealTimers() }
+    },
+  )
+
+  it('stops external-run status polling at its finite retry budget and offers a manual read retry', async () => {
+    vi.useFakeTimers()
+    conversations = [
+      { id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' },
+      { id: 'other-conversation', mode: 'chat', created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z' },
+    ]
+    activeRun = { id: 'retry-other-run', conversation_id: 'other-conversation', state: 'running' }
+    let reads = 0
+    let recover = false
+    const implementation = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/retry-other-run') {
+        reads++
+        if (!recover) return Promise.reject(new ApiTransportError('offline'))
+        activeRun = null
+        return { ...savedRun('retry-other-run', { kind: 'chat', message: 'Other request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), conversation_id: 'other-conversation', state: 'cancelled', answer: null }
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    try {
+      await vi.advanceTimersByTimeAsync(60_000); await flushPromises()
+      expect(reads).toBe(9)
+      expect(wrapper.get('.expert-active-run-notice button').text()).toBe('Try again')
+      expect(writes()).toHaveLength(0)
+      recover = true
+      await wrapper.get('.expert-active-run-notice button').trigger('click')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(reads).toBe(10)
+      expect(wrapper.find('.expert-active-run-notice').exists()).toBe(false)
+      expect(writes()).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each([404, 403])('handles an external-run status rejection (%s) without submitting the draft', async status => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'current-conversation', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    activeRun = { id: 'unavailable-other-run', conversation_id: 'other-conversation', state: 'running' }
+    let reads = 0
+    const implementation = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/unavailable-other-run') {
+        reads++
+        if (status === 404) activeRun = null
+        return Promise.reject(new ApiError('Unavailable status', status))
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=current-conversation')
+    try {
+      await wrapper.get('textarea').setValue('Draft remains here')
+      await vi.advanceTimersByTimeAsync(60_000); await flushPromises()
+      expect(reads).toBe(1)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft remains here')
+      expect(wrapper.find('.expert-active-run-notice').exists()).toBe(status === 403)
+      expect(wrapper.get('.composer-send').attributes('disabled') !== undefined).toBe(status === 403)
+      expect(writes()).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
   it('opens with two choices and never offers date or provider selection', async () => {
     const { wrapper } = await mounted()
     expect(wrapper.text()).toContain('Start analysis'); expect(wrapper.text()).toContain('Start chat')
@@ -132,6 +370,26 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.find('select').exists()).toBe(false)
     expect(writes()).toHaveLength(0)
     expect(apiMock.mock.calls.some(([path]) => path.includes('nutrition-days'))).toBe(false)
+  })
+  it('renders bold assistant emphasis safely across every prose field', async () => {
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    turns = [{
+      ...savedRun('formatted-run', { kind: 'chat', message: 'A formatting check', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
+      answer: {
+        text: '**Energy and protein**\n\nSafe <img src=x onerror=alert(1)>; \\*\\*literal\\*\\*; unmatched **marker',
+        findings: [{ kind: 'observation', text: '**Observation** stays readable', evidence_ids: [] }],
+        limitations: ['**Limitations** stay readable'],
+        follow_up: ['**Clarification** stays ordinary prose'],
+      },
+    }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    expect(wrapper.get('.answer-text strong').text()).toBe('Energy and protein')
+    expect(wrapper.get('.answer-text').text()).toContain('**literal**')
+    expect(wrapper.get('.answer-text').text()).toContain('unmatched **marker')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.get('.expert-finding strong').text()).toBe('Observation')
+    expect(wrapper.get('.answer-limitations strong').text()).toBe('Limitations')
+    expect(wrapper.get('.legacy-follow-up strong').text()).toBe('Clarification')
   })
   it('formats assistant attachment references with known filenames or a generic label only', async () => {
     const earlierId = '11111111-1111-4111-8111-111111111111'
@@ -150,7 +408,7 @@ describe('Nutrition Expert chat', () => {
         ...savedRun('current-run', { kind: 'chat', message: 'Current user message', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
         id: 'current-run',
         attachments: [{ id: currentId, file_name: 'current-report.pdf', media_type: 'application/pdf', byte_size: 20, created_at: '2026-11-14T00:00:00Z' }],
-        answer: { text: `Current attachment:${currentId}`, follow_up: [`Continue with attachment:${currentId}`] },
+        answer: { text: `Current attachment:${currentId}`, suggested_messages: [`Continue with attachment:${currentId}`] },
       },
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
@@ -257,7 +515,7 @@ describe('Nutrition Expert chat', () => {
   })
   it('keeps the transcript keyboard reachable and resizes drafts from text, followups and viewport changes', async () => {
     conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
-    turns = [{ ...savedRun('run-1', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'Synthetic answer', findings: [], follow_up: ['Ask a follow-up'] } }]
+    turns = [{ ...savedRun('run-1', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'Synthetic answer', findings: [], suggested_messages: ['Ask a follow-up'] } }]
     const { wrapper } = await mounted('?conversation=conversation-1')
     const log = wrapper.get('[role="log"]')
     expect(log.attributes('tabindex')).toBe('0')
@@ -285,6 +543,29 @@ describe('Nutrition Expert chat', () => {
     await textarea.setValue('')
     expect((textarea.element as HTMLTextAreaElement).style.height).toBe('40px')
     expect((textarea.element as HTMLTextAreaElement).style.overflowY).toBe('hidden')
+  })
+  it('renders legacy clarification as text and lets the user edit a suggested reply before manually sending', async () => {
+    const clarification = 'Do you mean the data history or previous chat messages?'
+    const reply = 'I mean the previous chat messages.'
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: true, connection_id: connection.id }
+    turns = [{ ...savedRun('existing-run', { kind: 'chat', message: 'Which history is available?', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'We can discuss either history.', follow_up: [clarification], suggested_messages: [reply] } }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    const textarea = wrapper.get('textarea')
+    const focus = vi.spyOn(textarea.element, 'focus')
+    expect(wrapper.get('.legacy-follow-up').text()).toBe(clarification)
+    expect(wrapper.findAll('button').some(item => item.text() === clarification)).toBe(false)
+    await button(wrapper, reply).trigger('click'); await flushPromises()
+    expect(textarea.element).toHaveProperty('value', reply)
+    expect(focus).toHaveBeenCalled()
+    expect(writes()).toHaveLength(0)
+    const edited = 'I mean the chat messages from yesterday.'
+    await textarea.setValue(edited)
+    expect(writes()).toHaveLength(0)
+    await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.message).toBe(edited)
+    expect(writes().filter(([path]) => /\/turns\//.test(String(path)))).toHaveLength(1)
   })
   it('updates the open conversation title when a queued first answer completes', async () => {
     vi.useFakeTimers()
@@ -315,9 +596,255 @@ describe('Nutrition Expert chat', () => {
       await wrapper.get('form').trigger('submit'); await flushPromises()
       await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Opening question')
+      expect(wrapper.get('.typing-indicator[role="status"] .sr-only').text()).toBe('Preparing your data …')
+      expect(wrapper.get('.typing-dots').attributes('aria-hidden')).toBe('true')
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Protein intake over time')
       expect(wrapper.get('.answer-text').text()).toBe('Synthetic completed answer')
+      expect(wrapper.find('.typing-indicator').exists()).toBe(false)
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('recovers from transient busy status reads without resending the run', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.startsWith('/expert/runs/')) {
+        statusReads++
+        if (statusReads <= 2) throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy')
+        const completed: RunView = { ...turns[0]!, state: 'succeeded', answer: { text: 'Recovered answer' } }
+        turns = [completed]
+        return completed
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      await vi.advanceTimersByTimeAsync(500); await flushPromises()
+      expect(statusReads).toBe(2)
+      await vi.advanceTimersByTimeAsync(1_000); await flushPromises()
+      expect(statusReads).toBe(3)
+      expect(wrapper.text()).toContain('Recovered answer')
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(delivered).toHaveLength(1)
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('recovers from a transient transport error on the same read-only run status request', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.startsWith('/expert/runs/')) {
+        statusReads++
+        if (statusReads === 1) throw new ApiTransportError('offline')
+        const completed: RunView = { ...turns[0]!, state: 'succeeded', answer: { text: 'Transport recovered' } }
+        turns = [completed]
+        return completed
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      await vi.advanceTimersByTimeAsync(500); await flushPromises()
+      expect(statusReads).toBe(2)
+      expect(wrapper.text()).toContain('Transport recovered')
+      expect(delivered).toHaveLength(1)
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('stops after the bounded retry budget and does not retry permanent authorization errors', async () => {
+    const implementation = apiMock.getMockImplementation()!
+    for (const permanent of [false, true]) {
+      vi.useFakeTimers()
+      apiMock.mockClear()
+      grants = {}; turns = []; conversations = []; delivered = []
+      let statusReads = 0
+      apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+        if (/\/turns\//.test(path) && options?.method === 'PUT') {
+          const result = await implementation(path, options) as RunView
+          const queued: RunView = { ...result, state: 'queued', answer: null }
+          turns = [queued]
+          return queued
+        }
+        if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+          statusReads++
+          if (permanent) throw new ApiError('forbidden', 403)
+          throw new ApiTransportError('offline')
+        }
+        return implementation(path, options)
+      })
+      const { wrapper } = await mounted()
+      try {
+        await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+        await wrapper.get('textarea').setValue('Ask a question')
+        await wrapper.get('form').trigger('submit'); await flushPromises()
+        await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+        await vi.advanceTimersByTimeAsync(30_000); await flushPromises()
+        expect(statusReads).toBe(permanent ? 1 : 9)
+        expect(wrapper.text()).toContain('The status could not be loaded')
+        expect(delivered).toHaveLength(1)
+        expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).includes('/turns/'))).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  })
+  it('does not retry a busy status response after auth identity changes in flight', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      const auth = useAuthStore()
+      setAuthenticatedIdentity('other-synthetic-owner')
+      auth.user = { ...auth.user!, id: 'other-synthetic-owner' }
+      await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('does not schedule another status read after a local cancellation wins in flight', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (path.endsWith('/cancel') && options?.method === 'PUT') {
+        const cancelled: RunView = { ...turns[0]!, state: 'cancelled', answer: null }
+        turns = [cancelled]
+        return cancelled
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      await wrapper.get('button[aria-label="Cancel response"]').trigger('click'); await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).endsWith('/cancel'))).toHaveLength(1)
+      expect(delivered).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('does not retry or display a stale polling error after conversation navigation', async () => {
+    vi.useFakeTimers()
+    const implementation = apiMock.getMockImplementation()!
+    let statusReads = 0
+    const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (/\/turns\//.test(path) && options?.method === 'PUT') {
+        const result = await implementation(path, options) as RunView
+        const queued: RunView = { ...result, state: 'queued', answer: null }
+        turns = [queued]
+        return queued
+      }
+      if (/^\/expert\/runs\/[^/]+$/.test(path)) {
+        statusReads++
+        return new Promise((_resolve, reject) => { pendingStatus.reject = reject })
+      }
+      return implementation(path, options)
+    })
+    const { wrapper, router } = await mounted()
+    try {
+      await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+      await wrapper.get('textarea').setValue('Ask a question')
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(statusReads).toBe(1)
+      turns = []
+      await router.push('/nutrition-expert?conversation=other-conversation'); await flushPromises()
+      pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+      expect(statusReads).toBe(1)
+      expect(wrapper.text()).not.toContain('The status could not be loaded')
+      expect(wrapper.text()).not.toContain('Ask a question')
       expect(delivered).toHaveLength(1)
     } finally {
       wrapper.unmount()
