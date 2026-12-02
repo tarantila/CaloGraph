@@ -388,7 +388,7 @@ describe('Nutrition Expert chat', () => {
         ...savedRun('current-run', { kind: 'chat', message: 'Current user message', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
         id: 'current-run',
         attachments: [{ id: currentId, file_name: 'current-report.pdf', media_type: 'application/pdf', byte_size: 20, created_at: '2026-11-14T00:00:00Z' }],
-        answer: { text: `Current attachment:${currentId}`, follow_up: [`Continue with attachment:${currentId}`] },
+        answer: { text: `Current attachment:${currentId}`, suggested_messages: [`Continue with attachment:${currentId}`] },
       },
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
@@ -495,7 +495,7 @@ describe('Nutrition Expert chat', () => {
   })
   it('keeps the transcript keyboard reachable and resizes drafts from text, followups and viewport changes', async () => {
     conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
-    turns = [{ ...savedRun('run-1', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'Synthetic answer', findings: [], follow_up: ['Ask a follow-up'] } }]
+    turns = [{ ...savedRun('run-1', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'Synthetic answer', findings: [], suggested_messages: ['Ask a follow-up'] } }]
     const { wrapper } = await mounted('?conversation=conversation-1')
     const log = wrapper.get('[role="log"]')
     expect(log.attributes('tabindex')).toBe('0')
@@ -523,6 +523,29 @@ describe('Nutrition Expert chat', () => {
     await textarea.setValue('')
     expect((textarea.element as HTMLTextAreaElement).style.height).toBe('40px')
     expect((textarea.element as HTMLTextAreaElement).style.overflowY).toBe('hidden')
+  })
+  it('renders legacy clarification as text and lets the user edit a suggested reply before manually sending', async () => {
+    const clarification = 'Do you mean the data history or previous chat messages?'
+    const reply = 'I mean the previous chat messages.'
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: true, connection_id: connection.id }
+    turns = [{ ...savedRun('existing-run', { kind: 'chat', message: 'Which history is available?', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), answer: { text: 'We can discuss either history.', follow_up: [clarification], suggested_messages: [reply] } }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    const textarea = wrapper.get('textarea')
+    const focus = vi.spyOn(textarea.element, 'focus')
+    expect(wrapper.get('.legacy-follow-up').text()).toBe(clarification)
+    expect(wrapper.findAll('button').some(item => item.text() === clarification)).toBe(false)
+    await button(wrapper, reply).trigger('click'); await flushPromises()
+    expect(textarea.element).toHaveProperty('value', reply)
+    expect(focus).toHaveBeenCalled()
+    expect(writes()).toHaveLength(0)
+    const edited = 'I mean the chat messages from yesterday.'
+    await textarea.setValue(edited)
+    expect(writes()).toHaveLength(0)
+    await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.message).toBe(edited)
+    expect(writes().filter(([path]) => /\/turns\//.test(String(path)))).toHaveLength(1)
   })
   it('updates the open conversation title when a queued first answer completes', async () => {
     vi.useFakeTimers()

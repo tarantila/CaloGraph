@@ -5781,6 +5781,7 @@
         },
         "follow_up": {
           "default": [],
+          "description": "Legacy assistant text retained for historical compatibility; new responses must use an empty list.",
           "items": {
             "type": "string"
           },
@@ -5795,6 +5796,18 @@
           },
           "maxItems": 8,
           "title": "Limitations",
+          "type": "array"
+        },
+        "suggested_messages": {
+          "default": [],
+          "description": "Optional user-worded reply choices or questions for the user to edit and send. Return an empty list when none help; never echo an assistant question verbatim or invent personal details, unknown values, or health claims.",
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Suggested Messages",
           "type": "array"
         },
         "text": {

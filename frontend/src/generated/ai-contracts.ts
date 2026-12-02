@@ -148,6 +148,7 @@ export type ExpertAnswer = {
   findings?: ReadonlyArray<AnswerFinding>
   limitations?: ReadonlyArray<string>
   follow_up?: ReadonlyArray<string>
+  suggested_messages?: ReadonlyArray<string>
   conversation_title?: string | null
 }
 

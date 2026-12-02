@@ -608,6 +608,15 @@ function reuseTurn(turn: RunView): void {
   for (const file of selectedFiles.value) reusedAttachmentIds.add(file.id)
   void nextTick(() => document.getElementById('expert-message')?.focus())
 }
+function useSuggestedMessage(value: string): void {
+  const token = generation
+  if (!current(token) || busy.value || uploading.value || active.value || submission.value) return
+  draft.value = displayAssistantText(value)
+  draftKind.value = 'chat'
+  void nextTick(() => {
+    if (current(token)) composerInput.value?.focus()
+  })
+}
 function toggleDictation(): void {
   if (dictation.recording.value) { dictation.stop(); return }
   if (!sessionCurrent()) return
@@ -658,7 +667,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             <div class="message-row user-message-row"><div class="user-message"><span class="message-author">{{ t('expertChat.you') }}</span><p>{{ turn.message }}</p><ul v-if="turn.attachments?.length" class="sent-attachments"><li v-for="file in turn.attachments" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" />{{ file.file_name }}</li></ul></div><span class="message-avatar user-avatar" aria-hidden="true"><PhUser :size="17" /></span></div>
             <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ turn.model_id }}</span></span>
               <p v-if="turn.provider_attempts?.some(item => item.state === 'succeeded' && item.position > 0)" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${turn.provider_kind}`) }) }}</p>
-              <template v-if="turn.answer"><p class="answer-text">{{ displayAssistantText(turn.answer.text) }}</p><section v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding"><h3>{{ t(`expertChat.findings.${finding.kind}`) }}</h3><p>{{ displayAssistantText(finding.text) }}</p><details v-if="finding.evidence_ids.length"><summary>{{ t('expertChat.evidence') }}</summary><ul><li v-for="id in finding.evidence_ids" :key="id">{{ evidenceLabel(id) }}</li></ul></details></section><aside v-if="turn.answer.limitations?.length" class="answer-limitations"><h3>{{ t('expertChat.limitations') }}</h3><ul><li v-for="item in turn.answer.limitations" :key="item">{{ displayAssistantText(item) }}</li></ul></aside><div v-if="turn.answer.follow_up?.length" class="follow-ups"><button v-for="question in turn.answer.follow_up" :key="question" type="button" :disabled="busy || !!active" @click="draft = displayAssistantText(question)">{{ displayAssistantText(question) }}</button></div></template>
+              <template v-if="turn.answer"><p class="answer-text">{{ displayAssistantText(turn.answer.text) }}</p><section v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding"><h3>{{ t(`expertChat.findings.${finding.kind}`) }}</h3><p>{{ displayAssistantText(finding.text) }}</p><details v-if="finding.evidence_ids.length"><summary>{{ t('expertChat.evidence') }}</summary><ul><li v-for="id in finding.evidence_ids" :key="id">{{ evidenceLabel(id) }}</li></ul></details></section><aside v-if="turn.answer.limitations?.length" class="answer-limitations"><h3>{{ t('expertChat.limitations') }}</h3><ul><li v-for="item in turn.answer.limitations" :key="item">{{ displayAssistantText(item) }}</li></ul></aside><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><p v-for="(item, index) in turn.answer.follow_up" :key="index">{{ displayAssistantText(item) }}</p></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
               <div v-else-if="['queued', 'running'].includes(turn.state)" class="typing-indicator" role="status">
                 <span class="sr-only">{{ t(`expertChat.states.${turn.state}`) }}</span>
                 <span class="typing-dots" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="typing-dot" /></span>
@@ -762,6 +771,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .expert-finding p { line-height: 1.65; margin: .35rem 0; white-space: pre-wrap; }
 .expert-finding details, .answer-limitations { font-size: .8rem; color: var(--muted-strong); line-height: 1.6; }
 .answer-limitations { border-inline-start: 2px solid var(--border); padding-inline-start: 1rem; margin-top: 1rem; }
+.legacy-follow-up p { white-space: pre-wrap; line-height: 1.6; margin: .65rem 0 0; }
 .follow-ups { --suggestion-ink: light-dark(color-mix(in srgb, var(--chart-series-budget) 65%, var(--ink)), var(--chart-series-budget)); display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .follow-ups button { min-width: 0; max-width: 100%; color: var(--suggestion-ink); border: 1px solid var(--suggestion-ink); border-radius: .5rem; background: color-mix(in srgb, var(--chart-series-budget) 8%, var(--surface-raised)); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
 .follow-ups button:hover:not(:disabled) { background: color-mix(in srgb, var(--chart-series-budget) 15%, var(--surface-raised)); border-color: var(--suggestion-ink); }

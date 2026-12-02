@@ -550,6 +550,14 @@ The model receives bounded untrusted data. Eligible ChatGPT-plan runs may reques
 the single allowlisted canonical nutrition read; other providers remain one-shot.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
+The legacy `follow_up` answer field remains readable for stored history and is
+shown as ordinary assistant text. New responses leave it empty. Optional
+`suggested_messages` (up to four user-worded messages of at most 500 characters)
+are shown as editable composer drafts; selecting one never sends it. Put
+clarifying questions addressed to the user in the ordinary answer text, and do
+not repeat the assistant's question as a user suggestion. Return an empty list
+when no useful choice exists. Suggestions must not invent personal details or
+health claims; a suggested choice is not treated as an established user fact.
 Invalid responses and credential echoes fail without storing provider error bodies.
 
 ### Private document and image attachments

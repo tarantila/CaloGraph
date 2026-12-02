@@ -69,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
             "conversation_title": "Ballaststoffzufuhr",
             "findings": [],
             "limitations": ["Synthetischer Test ohne Ernährungsbewertung."],
-            "follow_up": [],
+            "follow_up": ["Was ist dein Ziel?"],
+            "suggested_messages": ["Ich möchte mein Gewicht halten."],
         }
         body = json.dumps({"choices": [{
             "message": {"role": "assistant", "content": json.dumps(answer)},

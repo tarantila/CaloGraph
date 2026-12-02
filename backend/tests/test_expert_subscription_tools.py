@@ -64,6 +64,24 @@ def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> Non
     assert_closed(schema)
     assert public == ExpertAnswer.model_json_schema()
     assert schema["properties"]["conversation_title"]["anyOf"]
+    assert schema["properties"]["suggested_messages"]["maxItems"] == 4
+    assert schema["properties"]["suggested_messages"]["items"]["maxLength"] == 500
+    assert "new responses must use an empty list" in schema["properties"]["follow_up"]["description"]
+
+
+def test_suggested_messages_are_optional_compatible_and_bounded() -> None:
+    legacy = ExpertAnswer.model_validate({"text": "Historical answer", "follow_up": ["Was ist dein Ziel?"]})
+    assert legacy.suggested_messages == ()
+    assert legacy.follow_up == ("Was ist dein Ziel?",)
+    assert ExpertAnswer(text="Answer").suggested_messages == ()
+    assert ExpertAnswer(text="Answer", suggested_messages=("  Ich möchte mein Gewicht halten.  ",)).suggested_messages == (
+        "Ich möchte mein Gewicht halten.",
+    )
+    for invalid in ("   ", "x" * 501, "bad\x00text"):
+        with pytest.raises(ValueError):
+            ExpertAnswer(text="Answer", suggested_messages=(invalid,))
+    with pytest.raises(ValueError):
+        ExpertAnswer(text="Answer", suggested_messages=tuple("Option" for _ in range(5)))
 
 
 def test_prior_assistant_history_stays_well_formed_structured_json() -> None:
@@ -171,6 +189,8 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
         assert grant.user_id == user.id
         assert timeout_seconds <= 60
         assert "get_nutrition_days" in turn_request.request.system_instruction
+        assert "Never copy or rephrase an assistant question from prior" in turn_request.request.system_instruction
+        assert len(turn_request.request.system_instruction.encode("utf-8")) <= 8_000
         if len(sent) == 1:
             return ToolTurnResult(
                 model_id=turn_request.request.model_id,
@@ -204,6 +224,8 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
             final=GenerationResult(
                 content=json.dumps({
                     "text": "Protein was recorded.",
+                    "follow_up": ["Was ist dein Ziel?"],
+                    "suggested_messages": ["Ich möchte mein Gewicht halten."],
                     "findings": [{
                         "kind": "observation", "text": "The recorded amount was 42.50 g.",
                         "evidence_ids": ["nutrition:tool:99:2026-01-02:protein_g" if guessed_evidence else evidence["id"]],
@@ -234,6 +256,8 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
         return
     assert outcome.answer is not None
     assert outcome.answer.findings[0].evidence_ids == ("nutrition:tool:1:2026-01-02:protein_g",)
+    assert outcome.answer.follow_up == ("Was ist dein Ziel?",)
+    assert outcome.answer.suggested_messages == ("Ich möchte mein Gewicht halten.",)
 
 
 @pytest.mark.parametrize("change", ["cancel", "revoke", "preferences", "disconnect", "model", "timezone"])

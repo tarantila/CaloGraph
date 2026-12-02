@@ -965,6 +965,13 @@ For any finding about an uploaded file, include its exact attachment:<id> refere
 evidence_ids; these file references are valid even though they are not in CALOGRAPH_CONTEXT.
 Never invent a file ID. If a document does not support a finding, omit that finding.
 The opening text must not invent factual numbers unsupported by findings.
+Put every clarifying question addressed to the user in ordinary answer.text. For new answers set
+legacy follow_up to []; use suggested_messages only for relevant, user-worded optional reply choices
+or questions the user could edit and send. Never copy or rephrase an assistant question from prior
+history as a user suggestion. Return [] when no useful suggestion exists. Do not invent personal
+age, weight, medical conditions, allergies or unknown values, and do not make unsupported provider
+health claims. A choice such as wanting to maintain weight is an optional user statement, not an
+established fact.
 """
 
 

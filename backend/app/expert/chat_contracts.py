@@ -1,7 +1,7 @@
 """Closed public contracts for conversations, generation runs and setup."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
@@ -145,8 +145,31 @@ class ExpertAnswer(ExpertContract):
     text: str = Field(min_length=1, max_length=4000, repr=False)
     findings: tuple[AnswerFinding, ...] = Field(default=(), max_length=8, repr=False)
     limitations: tuple[str, ...] = Field(default=(), max_length=8)
-    follow_up: tuple[str, ...] = Field(default=(), max_length=4)
+    follow_up: tuple[str, ...] = Field(
+        default=(), max_length=4,
+        description="Legacy assistant text retained for historical compatibility; new responses must use an empty list.",
+    )
+    suggested_messages: tuple[Annotated[str, Field(min_length=1, max_length=500)], ...] = Field(
+        default=(), max_length=4,
+        description=(
+            "Optional user-worded reply choices or questions for the user to edit and send. "
+            "Return an empty list when none help; never echo an assistant question verbatim "
+            "or invent personal details, unknown values, or health claims."
+        ),
+    )
     conversation_title: str | None = Field(default=None, max_length=80, repr=False)
+
+    @field_validator("suggested_messages")
+    @classmethod
+    def readable_suggested_messages(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(value.strip() for value in values)
+        if any(
+            not value or len(value) > 500
+            or any(ord(char) < 32 and char not in "\n\r\t" for char in value)
+            for value in normalized
+        ):
+            raise ValueError("suggested messages must contain readable text")
+        return normalized
 
     @field_validator("conversation_title", mode="before")
     @classmethod
