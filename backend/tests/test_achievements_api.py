@@ -7,6 +7,7 @@ from sqlalchemy import select
 from starlette.requests import Request
 
 import app.auth.dependencies as auth_dependencies
+import app.services.rate_limit as rate_limit
 from app.auth.dependencies import current_user, require_csrf_exclusive
 from app.auth.security import session_cookie_name
 from app.config import settings
@@ -32,6 +33,15 @@ def _login(client: TestClient) -> str:
     )
     assert response.status_code == 200
     return response.json()["csrf_token"]
+
+
+def _freeze_rate_limit_clock(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(rate_limit, "datetime", FixedDatetime)
 
 
 def _request(client: TestClient, csrf: str) -> Request:
@@ -144,14 +154,21 @@ def test_unlocked_make_a_wish_reveals_its_definition(
     assert item["sort_order"] == 470
     assert item["unlocked_at"].startswith("2026-08-31T10:00:00")
 
+@pytest.mark.parametrize("now", [
+    datetime(2026, 7, 28, 12, 0, tzinfo=UTC),
+    datetime(2026, 7, 28, 12, 0, 59, 999000, tzinfo=UTC),
+], ids=["window-start", "window-end"])
 def test_reconcile_rate_limit_preserves_session(
     client: TestClient,
     user: User,
     monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
 ) -> None:
     del user
+    _freeze_rate_limit_clock(monkeypatch, now)
     monkeypatch.setattr(settings, "reconcile_rate_limit", 1)
     monkeypatch.setattr(settings, "reconcile_ip_rate_limit", 100)
+    monkeypatch.setattr(settings, "reconcile_rate_limit_window_seconds", 60)
     csrf = _login(client)
 
     first = client.post("/api/v1/achievements/reconcile", headers={"X-CSRF-Token": csrf})
@@ -161,14 +178,21 @@ def test_reconcile_rate_limit_preserves_session(
     assert second.status_code == 429
     assert client.get("/api/v1/auth/me").status_code == 200
 
+@pytest.mark.parametrize("now", [
+    datetime(2026, 7, 28, 12, 0, tzinfo=UTC),
+    datetime(2026, 7, 28, 12, 0, 59, 999000, tzinfo=UTC),
+], ids=["window-start", "window-end"])
 def test_listing_and_reconcile_share_rate_limit(
     client: TestClient,
     user: User,
     monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
 ) -> None:
     del user
+    _freeze_rate_limit_clock(monkeypatch, now)
     monkeypatch.setattr(settings, "reconcile_rate_limit", 1)
     monkeypatch.setattr(settings, "reconcile_ip_rate_limit", 100)
+    monkeypatch.setattr(settings, "reconcile_rate_limit_window_seconds", 60)
     csrf = _login(client)
 
     first = client.get("/api/v1/achievements")

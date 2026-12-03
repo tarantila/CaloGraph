@@ -59,7 +59,7 @@ jobs:
       - working-directory: backend
         run: uv run mypy app
       - working-directory: backend
-        run: uv run pytest
+        run: uv run pytest -vv --durations=25 -o faulthandler_timeout=120
 
   backend-postgres:
     runs-on: ubuntu-latest

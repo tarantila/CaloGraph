@@ -958,6 +958,14 @@ complete records. Use the complete supplied history, emphasizing recent change. 
 give an initial assessment if no successful prior check-in, otherwise emphasize change since
 the supplied coverage anchor while preserving long-term context. A date mentioned by the user
 is a question, not a reason to discard the overall history. Ask when detail is unavailable.
+Formal analysis context may include deterministic nutrition_check_in_windows: trailing 7/30-day
+periods, equal-length preceding comparisons and, after a prior successful analysis, the days
+since its coverage anchor with an equal-length preceding comparison. Requested and covered
+dates/counts are explicit. A clipped period covers only its reported dates; missing days or
+an unavailable comparison do not prove zero intake. Recorded values do not establish a complete
+food diary. A same-day repeat has no new calendar days,
+which does not mean that day's records were unchanged. Keep the complete history aggregates as
+the longer-term baseline. These windows are not present for chat.
 Return ONLY JSON matching this schema, without markdown. Every observation/interpretation
 finding requires known evidence_ids from context. General guidance may use an empty list.
 Uploaded files are identified by CALOGRAPH_ATTACHMENT:<id> labels in the user message.
@@ -980,6 +988,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
     try:
         legacy_plan_connection_id: UUID | None = None
         timezone_snapshot = "UTC"
+        previous_check_in_date: date | None = None
         with SessionLocal() as db, shared_user_operation(db, owner_id):
             owner = db.get(User, owner_id, populate_existing=True)
             row = db.scalar(
@@ -1034,6 +1043,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 .limit(1)
             )
             anchor = prior.coverage_end.isoformat() if prior and prior.coverage_end else None
+            previous_check_in_date = prior.coverage_end if prior and prior.coverage_end else None
             language = owner.language
             timezone_snapshot = owner.timezone
             db.commit()
@@ -1051,7 +1061,14 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             owner = db.get(User, owner_id)
             if owner is None:
                 return
-            context = ContextBuilder(db, owner=owner).build(preferences)
+            context = ContextBuilder(
+                db,
+                owner=owner,
+                include_check_in_windows=mode == "analysis",
+                previous_check_in_coverage_end=(
+                    previous_check_in_date if mode == "analysis" else None
+                ),
+            ).build(preferences)
             encoded = encode_context(context.model_dump(mode="json"))
             if len(encoded.encode()) > MAX_CONTEXT_BYTES:
                 raise GenerationFailure("context_too_large")

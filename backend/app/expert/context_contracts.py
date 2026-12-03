@@ -7,6 +7,12 @@ from pydantic import Field
 
 from app.expert.contracts import ExpertContract, Measurement, NutritionValues
 
+NutritionWindowId = Literal[
+    "trailing_7", "previous_7", "trailing_30", "previous_30",
+    "since_previous", "previous_since_previous",
+]
+NutritionWindowStatus = Literal["available", "clipped", "unavailable", "no_new_days", "invalid_anchor"]
+
 
 class MetricAggregate(ExpertContract):
     metric: str
@@ -26,6 +32,26 @@ class HistoryAggregate(ExpertContract):
     start: date
     end: date
     calendar_days: int = Field(ge=1)
+    nutrition_days_with_data: int = Field(ge=0)
+    metrics: tuple[MetricAggregate, ...]
+    providers: tuple[ProviderCoverage, ...]
+    target_days: int = Field(default=0, ge=0)
+    target_calories_kcal: Measurement | None = Field(default=None, repr=False)
+    calories_vs_target_kcal: Measurement | None = Field(default=None, repr=False)
+
+
+class NutritionCheckInWindow(ExpertContract):
+    """A deterministic account-local nutrition interval used by formal analysis."""
+
+    evidence_id: str
+    window_id: NutritionWindowId
+    status: NutritionWindowStatus
+    requested_start: date | None
+    requested_end: date | None
+    covered_start: date | None
+    covered_end: date | None
+    requested_calendar_days: int = Field(ge=0)
+    covered_calendar_days: int = Field(ge=0)
     nutrition_days_with_data: int = Field(ge=0)
     metrics: tuple[MetricAggregate, ...]
     providers: tuple[ProviderCoverage, ...]
@@ -110,6 +136,7 @@ class ExpertContext(ExpertContract):
     recent_detail_start: date
     daily_nutrition: tuple[DailyNutritionDetail, ...] = Field(repr=False)
     aggregates: tuple[HistoryAggregate, ...] = Field(repr=False)
+    nutrition_check_in_windows: tuple[NutritionCheckInWindow, ...] = Field(default=(), repr=False, max_length=6)
     micronutrients: tuple[MicronutrientCoverage, ...] = Field(repr=False)
     nutrition_status: Literal["available", "no_records", "disabled"]
     provider_coverage: tuple[ProviderCoverage, ...]
@@ -133,6 +160,7 @@ class ExpertContext(ExpertContract):
     def evidence_ids(self) -> tuple[str, ...]:
         return tuple(
             [item.evidence_id for item in self.aggregates]
+            + [item.evidence_id for item in self.nutrition_check_in_windows]
             + [item.evidence_id for item in self.daily_nutrition]
             + [item.evidence_id for item in self.micronutrients]
             + [item.evidence_id for item in self.target_periods]
