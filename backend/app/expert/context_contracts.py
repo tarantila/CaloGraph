@@ -60,6 +60,27 @@ class NutritionCheckInWindow(ExpertContract):
     calories_vs_target_kcal: Measurement | None = Field(default=None, repr=False)
 
 
+class ScalarCheckInWindow(ExpertContract):
+    """A deterministic account-local scalar interval used by formal analysis."""
+
+    evidence_id: str
+    window_id: NutritionWindowId
+    status: NutritionWindowStatus
+    requested_start: date | None
+    requested_end: date | None
+    covered_start: date | None
+    covered_end: date | None
+    requested_calendar_days: int = Field(ge=0)
+    covered_calendar_days: int = Field(ge=0)
+    measurement_count: int = Field(ge=0)
+    unit: Literal["kg", "kcal"]
+    providers: tuple[ProviderCoverage, ...]
+    total: Measurement | None = Field(repr=False)
+    mean: Measurement | None = Field(repr=False)
+    minimum: Measurement | None = Field(repr=False)
+    maximum: Measurement | None = Field(repr=False)
+
+
 class DailyNutritionDetail(ExpertContract):
     evidence_id: str
     date: date
@@ -137,6 +158,8 @@ class ExpertContext(ExpertContract):
     daily_nutrition: tuple[DailyNutritionDetail, ...] = Field(repr=False)
     aggregates: tuple[HistoryAggregate, ...] = Field(repr=False)
     nutrition_check_in_windows: tuple[NutritionCheckInWindow, ...] = Field(default=(), repr=False, max_length=6)
+    weight_check_in_windows: tuple[ScalarCheckInWindow, ...] = Field(default=(), repr=False, max_length=6)
+    activity_check_in_windows: tuple[ScalarCheckInWindow, ...] = Field(default=(), repr=False, max_length=6)
     micronutrients: tuple[MicronutrientCoverage, ...] = Field(repr=False)
     nutrition_status: Literal["available", "no_records", "disabled"]
     provider_coverage: tuple[ProviderCoverage, ...]
@@ -161,6 +184,8 @@ class ExpertContext(ExpertContract):
         return tuple(
             [item.evidence_id for item in self.aggregates]
             + [item.evidence_id for item in self.nutrition_check_in_windows]
+            + [item.evidence_id for item in self.weight_check_in_windows]
+            + [item.evidence_id for item in self.activity_check_in_windows]
             + [item.evidence_id for item in self.daily_nutrition]
             + [item.evidence_id for item in self.micronutrients]
             + [item.evidence_id for item in self.target_periods]
