@@ -92,11 +92,22 @@ class DailyNutritionDetail(ExpertContract):
 
 
 class MicronutrientCoverage(ExpertContract):
+    """Recorded nutrient presence over canonical nutrition days, not adequacy."""
+
     evidence_id: str
     metric: str
     unit: Literal["mg", "ug"]
     total: Measurement | None = Field(repr=False)
     days_with_data: int = Field(ge=0)
+    # Optional defaults keep older private serialized records loadable without
+    # interpreting absent legacy fields as measured zeroes.
+    nutrition_start: date | None = None
+    nutrition_end: date | None = None
+    calendar_days: int | None = Field(default=None, ge=0)
+    nutrition_days_with_data: int | None = Field(default=None, ge=0)
+    coverage_percent: Measurement | None = Field(default=None, repr=False)
+    mean_recorded: Measurement | None = Field(default=None, repr=False)
+    contributors: tuple[ProviderCoverage, ...] | None = None
 
 
 class ExpertProfileContext(ExpertContract):
