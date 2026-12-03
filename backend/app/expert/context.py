@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -42,6 +42,7 @@ from app.expert.context_contracts import (
     NutritionWindowId,
     NutritionWindowStatus,
     ProviderCoverage,
+    ScalarCheckInWindow,
     ScalarDailyPoint,
     ScalarHistoryAggregate,
     TargetPeriod,
@@ -78,6 +79,14 @@ class _Target:
     carbs_g: Decimal | None
     fat_g: Decimal | None
     fiber_g: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckInWindowPlan:
+    window_id: NutritionWindowId
+    requested_start: date | None
+    requested_end: date | None
+    unavailable_status: NutritionWindowStatus | None = None
 
 
 class ExpertContextProblem(RuntimeError):
@@ -142,6 +151,7 @@ class ContextBuilder:
         weight_points: tuple[tuple[date, Decimal], ...] = ()
         weight_daily: tuple[ScalarDailyPoint, ...] = ()
         weight_aggregates: tuple[ScalarHistoryAggregate, ...] = ()
+        weight_check_in_windows: tuple[ScalarCheckInWindow, ...] = ()
         if "weight" in enabled:
             weight_start, weight_points, weight_providers = self._weight_history(today)
             weight_status = "available" if weight_points else "no_records"
@@ -152,11 +162,17 @@ class ContextBuilder:
                 weight_aggregates = _aggregate_scalar_history(
                     weight_map, weight_start, today, domain="weight", provider_by_day=weight_providers,
                 )
+                if self._include_check_in_windows and weight_status == "available":
+                    weight_check_in_windows = _scalar_check_in_windows(
+                        weight_map, weight_start, today, domain="weight", unit="kg",
+                        provider_by_day=weight_providers, anchor=self._previous_check_in_coverage_end,
+                    )
 
         activity_status = "disabled"
         activity_daily: tuple[tuple[date, Decimal | None], ...] = ()
         activity_detail: tuple[ScalarDailyPoint, ...] = ()
         activity_aggregates: tuple[ScalarHistoryAggregate, ...] = ()
+        activity_check_in_windows: tuple[ScalarCheckInWindow, ...] = ()
         if "activity" in enabled:
             activity_start, activity_daily, activity_providers = self._activity_history(today)
             activity_status = "available" if any(value is not None for _, value in activity_daily) else "no_records"
@@ -167,6 +183,11 @@ class ContextBuilder:
                 activity_aggregates = _aggregate_scalar_history(
                     activity_map, activity_start, today, domain="activity", provider_by_day=activity_providers,
                 )
+                if self._include_check_in_windows and activity_status == "available":
+                    activity_check_in_windows = _scalar_check_in_windows(
+                        activity_map, activity_start, today, domain="activity", unit="kcal",
+                        provider_by_day=activity_providers, anchor=self._previous_check_in_coverage_end,
+                    )
 
         profile = None
         health_context = None
@@ -205,6 +226,8 @@ class ContextBuilder:
             daily_nutrition=daily,
             aggregates=aggregates,
             nutrition_check_in_windows=check_in_windows,
+            weight_check_in_windows=weight_check_in_windows,
+            activity_check_in_windows=activity_check_in_windows,
             micronutrients=micronutrients,
             nutrition_status=nutrition_status,
             provider_coverage=provider_coverage,
@@ -575,12 +598,13 @@ def _nutrition_check_in_windows(
     history_start: date, today: date, targets: list[_Target], anchor: date | None,
 ) -> tuple[NutritionCheckInWindow, ...]:
     windows: list[NutritionCheckInWindow] = []
-
-    def add(window_id: NutritionWindowId, requested_start: date | None, requested_end: date | None,
-            *, unavailable_status: NutritionWindowStatus | None = None) -> None:
+    for plan in _check_in_window_plans(today, anchor):
+        window_id = plan.window_id
+        requested_start = plan.requested_start
+        requested_end = plan.requested_end
         status: NutritionWindowStatus
-        if unavailable_status is not None or requested_start is None or requested_end is None:
-            status = unavailable_status or "unavailable"
+        if plan.unavailable_status is not None or requested_start is None or requested_end is None:
+            status = plan.unavailable_status or "unavailable"
             label_day = today
             evidence_id = f"nutrition:window:{window_id}:{label_day.isoformat()}:{label_day.isoformat()}"
             windows.append(NutritionCheckInWindow(
@@ -589,7 +613,7 @@ def _nutrition_check_in_windows(
                 covered_start=None, covered_end=None, requested_calendar_days=0,
                 covered_calendar_days=0, nutrition_days_with_data=0, metrics=(), providers=(),
             ))
-            return
+            continue
         requested_days = (requested_end - requested_start).days + 1
         if requested_days > MAX_CONTEXT_HISTORY_DAYS or requested_end < history_start:
             status = "unavailable"
@@ -616,7 +640,12 @@ def _nutrition_check_in_windows(
             target_calories_kcal=aggregate[5] if aggregate else None,
             calories_vs_target_kcal=aggregate[6] if aggregate else None,
         ))
+    return tuple(windows)
 
+
+def _check_in_window_plans(today: date, anchor: date | None) -> tuple[_CheckInWindowPlan, ...]:
+    """Plan the shared calendar intervals for nutrition and scalar evidence."""
+    plans: list[_CheckInWindowPlan] = []
     window_specs: tuple[tuple[int, NutritionWindowId, NutritionWindowId], ...] = (
         (7, "trailing_7", "previous_7"),
         (30, "trailing_30", "previous_30"),
@@ -631,17 +660,21 @@ def _nutrition_check_in_windows(
             previous_start = previous_end - timedelta(days=length - 1)
         except OverflowError:
             current_start = previous_start = previous_end = None
-        add(current_id, current_start, today)
-        add(previous_id, previous_start, previous_end)
+        plans.append(_CheckInWindowPlan(current_id, current_start, today))
+        plans.append(_CheckInWindowPlan(previous_id, previous_start, previous_end))
 
     if anchor is None:
-        return tuple(windows)
+        return tuple(plans)
     if anchor > today:
-        add("since_previous", None, None, unavailable_status="invalid_anchor")
-        add("previous_since_previous", None, None, unavailable_status="invalid_anchor")
+        plans.extend((
+            _CheckInWindowPlan("since_previous", None, None, "invalid_anchor"),
+            _CheckInWindowPlan("previous_since_previous", None, None, "invalid_anchor"),
+        ))
     elif anchor == today:
-        add("since_previous", None, None, unavailable_status="no_new_days")
-        add("previous_since_previous", None, None, unavailable_status="no_new_days")
+        plans.extend((
+            _CheckInWindowPlan("since_previous", None, None, "no_new_days"),
+            _CheckInWindowPlan("previous_since_previous", None, None, "no_new_days"),
+        ))
     else:
         current_start = None
         previous_start = None
@@ -652,8 +685,56 @@ def _nutrition_check_in_windows(
             previous_start = previous_end - timedelta(days=(today - current_start).days)
         except OverflowError:
             current_start = previous_start = previous_end = None
-        add("since_previous", current_start, today)
-        add("previous_since_previous", previous_start, previous_end)
+        plans.extend((
+            _CheckInWindowPlan("since_previous", current_start, today),
+            _CheckInWindowPlan("previous_since_previous", previous_start, previous_end),
+        ))
+    return tuple(plans)
+
+
+def _scalar_check_in_windows(
+    values: Mapping[date, Decimal | None], history_start: date, today: date, *, domain: Literal["weight", "activity"],
+    unit: Literal["kg", "kcal"], provider_by_day: Mapping[date, str], anchor: date | None,
+) -> tuple[ScalarCheckInWindow, ...]:
+    windows: list[ScalarCheckInWindow] = []
+    for plan in _check_in_window_plans(today, anchor):
+        requested_start = plan.requested_start
+        requested_end = plan.requested_end
+        if plan.unavailable_status is not None or requested_start is None or requested_end is None:
+            label_day = today
+            windows.append(ScalarCheckInWindow(
+                evidence_id=f"{domain}:window:{plan.window_id}:{label_day.isoformat()}:{label_day.isoformat()}",
+                window_id=plan.window_id, status=plan.unavailable_status or "unavailable",
+                requested_start=requested_start, requested_end=requested_end,
+                covered_start=None, covered_end=None, requested_calendar_days=0,
+                covered_calendar_days=0, measurement_count=0, unit=unit, providers=(),
+                total=None, mean=None, minimum=None, maximum=None,
+            ))
+            continue
+        requested_days = (requested_end - requested_start).days + 1
+        if requested_days > MAX_CONTEXT_HISTORY_DAYS or requested_end < history_start:
+            covered_start = covered_end = None
+            covered_days = 0
+            status = "unavailable"
+            aggregate = None
+        else:
+            covered_start = max(requested_start, history_start)
+            covered_end = requested_end
+            covered_days = (covered_end - covered_start).days + 1
+            status = "clipped" if covered_start != requested_start else "available"
+            aggregate = _aggregate_scalar_range(values, covered_start, covered_end, provider_by_day)
+        id_start = covered_start or requested_start
+        id_end = covered_end or requested_end
+        count, providers, total, mean, minimum, maximum = aggregate or (0, (), None, None, None, None)
+        windows.append(ScalarCheckInWindow(
+            evidence_id=f"{domain}:window:{plan.window_id}:{id_start.isoformat()}:{id_end.isoformat()}",
+            window_id=plan.window_id, status=status,
+            requested_start=requested_start, requested_end=requested_end,
+            covered_start=covered_start, covered_end=covered_end,
+            requested_calendar_days=requested_days, covered_calendar_days=covered_days,
+            measurement_count=count, unit=unit, providers=providers,
+            total=total, mean=mean, minimum=minimum, maximum=maximum,
+        ))
     return tuple(windows)
 
 
@@ -691,25 +772,39 @@ def _aggregate_scalar_history(
 ) -> tuple[ScalarHistoryAggregate, ...]:
     result = []
     for granularity, period_start, period_end in _summary_ranges(start, today):
-        current = [values.get(period_start + timedelta(days=offset))
-                   for offset in range((period_end - period_start).days + 1)]
-        present = [value for value in current if value is not None]
-        providers: dict[str, int] = defaultdict(int)
-        for offset, value in enumerate(current):
-            provider = (provider_by_day or {}).get(period_start + timedelta(days=offset))
-            if value is not None and provider is not None:
-                providers[provider] += 1
+        count, providers, total, mean, minimum, maximum = _aggregate_scalar_range(
+            values, period_start, period_end, provider_by_day or {},
+        )
         result.append(ScalarHistoryAggregate(
             evidence_id=f"{domain}:{granularity}:{period_start.isoformat()}:{period_end.isoformat()}",
             granularity=granularity, start=period_start, end=period_end,
-            measurement_count=len(present),
-            providers=tuple(ProviderCoverage(provider_key=provider, days_with_data=count) for provider, count in sorted(providers.items())),
-            total=sum(present, Decimal()) if present else None,
-            mean=(sum(present, Decimal()) / len(present)) if present else None,
-            minimum=min(present) if present else None,
-            maximum=max(present) if present else None,
+            measurement_count=count, providers=providers,
+            total=total, mean=mean, minimum=minimum, maximum=maximum,
         ))
     return tuple(result)
+
+
+def _aggregate_scalar_range(
+    values: Mapping[date, Decimal | None], start: date, end: date,
+    provider_by_day: Mapping[date, str],
+) -> tuple[int, tuple[ProviderCoverage, ...], Decimal | None, Decimal | None, Decimal | None, Decimal | None]:
+    current = [values.get(start + timedelta(days=offset)) for offset in range((end - start).days + 1)]
+    present = [value for value in current if value is not None]
+    provider_counts: dict[str, int] = defaultdict(int)
+    for offset, value in enumerate(current):
+        provider = provider_by_day.get(start + timedelta(days=offset))
+        if value is not None and provider is not None:
+            provider_counts[provider] += 1
+    total = sum(present, Decimal()) if present else None
+    return (
+        len(present),
+        tuple(ProviderCoverage(provider_key=provider, days_with_data=count)
+              for provider, count in sorted(provider_counts.items())),
+        total,
+        total / len(present) if present and total is not None else None,
+        min(present) if present else None,
+        max(present) if present else None,
+    )
 
 
 def _provider_coverage(

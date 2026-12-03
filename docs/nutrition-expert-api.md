@@ -67,6 +67,18 @@ invalid. These private windows add no reads, change no historical aggregate, and
 are not populated for chat context. The long-term history remains available
 alongside the windows.
 
+When weight or activity is enabled, formal analysis also receives up to six
+scalar check-in windows over those same planned intervals, clipped independently
+to that domain's canonical history start. They reuse the already-loaded daily
+maps and do not issue additional reads. Each window carries covered dates,
+measurement count, total, mean, minimum, maximum, unit, and per-provider coverage;
+missing values remain null and an explicit zero remains present. Weight totals
+are arithmetic sums, not weight change: comparisons should use means, counts,
+dates, and provider coverage. Activity totals do not establish an energy deficit,
+an effective historical budget, or causation. Disabled or record-free scalar
+domains have no windows. These windows are not populated for chat and do not
+change the monthly or yearly history summaries.
+
 ## Data-domain preferences
 
 `GET /api/v1/settings/expert` returns the authenticated account's

@@ -966,6 +966,11 @@ an unavailable comparison do not prove zero intake. Recorded values do not estab
 food diary. A same-day repeat has no new calendar days,
 which does not mean that day's records were unchanged. Keep the complete history aggregates as
 the longer-term baseline. These windows are not present for chat.
+Formal analysis may also include weight_check_in_windows and activity_check_in_windows over the
+same planned calendar intervals, using each domain's own canonical history start. For scalar
+windows, report measurement counts, means, and provider coverage with the interval. A sum of
+weights is not weight change; activity totals do not establish an energy deficit, an effective
+historical budget, or causation. Missing measurements remain null rather than zero.
 Return ONLY JSON matching this schema, without markdown. Every observation/interpretation
 finding requires known evidence_ids from context. General guidance may use an empty list.
 Uploaded files are identified by CALOGRAPH_ATTACHMENT:<id> labels in the user message.
