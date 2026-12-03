@@ -14,6 +14,18 @@ application result to REST or a later curated internal tool adapter. It does
 not call the REST API, accept a caller-selected account, or implement another
 provider resolver. There is no MCP runtime dependency or MCP endpoint.
 
+The same owner-bound service exposes `get_weight_history(WeightHistoryQuery)`
+for the internal subscription tool. It composes the existing canonical
+`read_weight_history` source-coherent reader and never derives values from
+another provider or performs weight arithmetic. Its inclusive range is 1–365
+account-local dates, paged at up to 31 calendar days. Every day is returned;
+missing values are null, present values are canonical decimal kg with the
+actual daily provider, and evidence is emitted only for present points.
+`selected_provider` preserves whether the canonical resolver selected a source,
+including when that source has no points in the requested interval. A missing
+selection is a static unavailable result. Pagination is live and does not
+guarantee one snapshot across requests.
+
 The service composes the existing canonical source selection and nutrition
 reader. One provider owns each whole nutrition day. Missing secondary values
 remain null; a lower-priority provider cannot fill them. Explicit zero remains
@@ -22,11 +34,11 @@ The read excludes meal names and profile information, and skips meal-detail
 loading entirely. It never imports, projects, or changes nutrition evidence.
 
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-single allowlisted `get_nutrition_days` read. Its provider-neutral call/result
+allowlisted `get_nutrition_days` and `get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
-active account and nutrition preference under the shared account-operation lock,
+active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor
-is used by the bounded ChatGPT-plan run loop when nutrition is enabled. It
+is used by the bounded ChatGPT-plan run loop when nutrition or weight is enabled. It
 adds no REST route, MCP runtime, or public schema and exposes no arbitrary
 execution, SQL, file-system or network capability.
 
@@ -165,17 +177,18 @@ Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
 executor exist internally. The experimental subscription adapter can make one
 native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
-allowlisted executor and reauthorize each subsequent send separately. For
-ChatGPT-plan chat and analysis runs with the nutrition domain enabled, the run
-service uses this transport with only `get_nutrition_days`. Opaque provider
+allowlisted executor and reauthorize each subsequent send separately.
+ChatGPT-plan chat and analysis runs advertise only the nutrition and weight
+tools whose data domains are enabled; weight-only runs use the native loop as
+well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
 connection, consent, preferences, route, account and
 credential generation before each provider send. The loop allows at most three
 tool rounds and twelve calls, with bounded output and a 150-second overall
 deadline. Tool failures expose only static error codes. A failure after a tool
-round has advanced cannot fall back to another provider. Nutrition-excluded
-requests retain one-shot generation; other providers do not receive tools. This
+round has advanced cannot fall back to another provider. Requests excluding both
+nutrition and weight retain one-shot generation; other providers do not receive tools. This
 experimental path does not establish general provider tool capability or live
 compatibility guarantees. Streaming run events remain unimplemented. Data
 permissions have the separate contracts described below.

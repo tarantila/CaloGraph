@@ -35,6 +35,9 @@ from app.expert.contracts import (
     NutritionDaysPage,
     NutritionEvidence,
     NutritionValues,
+    WeightHistoryDay,
+    WeightHistoryEvidence,
+    WeightHistoryPage,
 )
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
@@ -129,6 +132,21 @@ def _page() -> NutritionDaysPage:
         evidence=(NutritionEvidence(
             id="nutrition:2026-01-02:protein_g", date=date(2026, 1, 2),
             provider_key="synthetic-food", metric="protein_g", value=Decimal("42.50"), unit="g",
+        ),),
+        next_after=None,
+    )
+
+
+def _weight_page() -> WeightHistoryPage:
+    return WeightHistoryPage(
+        start=date(2026, 1, 2), end=date(2026, 1, 2), timezone="Europe/Berlin",
+        selected_provider="withings",
+        days=(WeightHistoryDay(
+            date=date(2026, 1, 2), value_kg=Decimal("70.125"), provider_key="withings",
+        ),),
+        evidence=(WeightHistoryEvidence(
+            id="weight:2026-01-02:weight_kg", date=date(2026, 1, 2),
+            provider_key="withings", value=Decimal("70.125"),
         ),),
         next_after=None,
     )
@@ -260,6 +278,148 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
     assert outcome.answer.suggested_messages == ("Ich möchte mein Gewicht halten.",)
 
 
+@pytest.mark.parametrize("domains", [("weight",), ("nutrition", "weight")])
+@pytest.mark.parametrize("forged", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    domains: tuple[str, ...], forged: bool, fallback: bool,
+) -> None:
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=domains, include_meal_names=False,
+    ))
+    plan = _plan_connection(db, user)
+    if fallback:
+        api, _ = ProviderConnectionService(db, owner=user).put(
+            uuid4(), ProviderConnectionPut(
+                label="Synthetic API primary", provider_kind="openai_api",
+                model_id="synthetic-api-model", enabled=True, api_key=KEY,
+            ),
+        )
+        preferences = ExpertPreferencesService(db, owner=user).get()
+        for connection in (api, plan):
+            AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+                connection_id=connection.id, configuration_version=connection.configuration_version,
+                purpose="nutrition_chat", data_domains=preferences.data_domains,
+                include_meal_names=preferences.include_meal_names,
+                history=ConsentHistory(mode="all_available", start=None, end=None),
+                policy_version=CONSENT_POLICY_VERSION,
+            ))
+        route = AIRoutingService(db, owner=user).put(AIRoutingPut(
+            expected_configuration_version=0,
+            entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
+                     AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
+        ))
+        run_id = _queue_for_connection(db, user, api, route_version=route.configuration_version)
+        monkeypatch.setattr(
+            runs, "generate",
+            lambda kind, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True))
+            if kind == ProviderKind.OPENAI_API else pytest.fail("unexpected one-shot provider"),
+        )
+    else:
+        run_id = _queue_for_connection(db, user, plan)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
+    )
+    monkeypatch.setattr(
+        runs.NutritionExpertToolExecutor, "execute",
+        lambda _self, call: ToolSuccess(
+            call_id=call.call_id,
+            payload=_page() if call.name == "get_nutrition_days" else _weight_page(),
+        ),
+    )
+    sent = []
+    expected_evidence = (
+        ["weight:tool:1:2026-01-02:weight_kg"] if domains == ("weight",)
+        else [
+            "nutrition:tool:1:2026-01-02:protein_g",
+            "weight:tool:2:2026-01-02:weight_kg",
+        ]
+    )
+
+    def native_turn(grant, turn_request, _timeout):
+        sent.append(turn_request)
+        assert [tool.name for tool in turn_request.tools] == (
+            ["get_weight_history"] if domains == ("weight",)
+            else ["get_nutrition_days", "get_weight_history"]
+        )
+        if len(sent) == 1:
+            weight_call = AIToolCall(
+                call_id="weight-call", name="get_weight_history",
+                arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+            )
+            calls = (weight_call,)
+            items = [{
+                "id": "weight-item", "type": "function_call", "status": "completed",
+                "call_id": weight_call.call_id, "name": weight_call.name,
+                "arguments": weight_call.arguments_json,
+            }]
+            if domains == ("nutrition", "weight"):
+                nutrition_call = AIToolCall(
+                    call_id="nutrition-call", name="get_nutrition_days",
+                    arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+                )
+                calls = (nutrition_call, weight_call)
+                items.insert(0, {
+                    "id": "nutrition-item", "type": "function_call", "status": "completed",
+                    "call_id": nutrition_call.call_id, "name": nutrition_call.name,
+                    "arguments": nutrition_call.arguments_json,
+                })
+            return ToolTurnResult(
+                model_id=turn_request.request.model_id, calls=calls,
+                provider_state=AIProviderState(
+                    provider=ProviderKind.CHATGPT_PLAN,
+                    model_id=turn_request.request.model_id,
+                    payload_json=json.dumps({
+                        "version": 1, "owner": str(grant.user_id),
+                        "connection": str(grant.connection_id),
+                        "credential_version": grant.credential_version,
+                        "model": turn_request.request.model_id,
+                        "items": items,
+                    }),
+                ),
+            )
+        outputs = [json.loads(item.content) for item in turn_request.exchanges[0].outputs]
+        if domains == ("weight",):
+            assert outputs[0]["payload"]["evidence"][0]["id"] == "weight:tool:1:2026-01-02:weight_kg"
+            cited_ids = ["weight:tool:99:2026-01-02:weight_kg" if forged else outputs[0]["payload"]["evidence"][0]["id"]]
+        else:
+            assert outputs[0]["payload"]["evidence"][0]["id"] == "nutrition:tool:1:2026-01-02:protein_g"
+            assert outputs[1]["payload"]["evidence"][0]["id"] == "weight:tool:2:2026-01-02:weight_kg"
+            cited_ids = [
+                "nutrition:tool:1:2026-01-02:protein_g",
+                "weight:tool:99:2026-01-02:weight_kg" if forged else "weight:tool:2:2026-01-02:weight_kg",
+            ]
+        return ToolTurnResult(
+            model_id=turn_request.request.model_id,
+            final=GenerationResult(
+                content=json.dumps({
+                    "text": "A recorded weight was returned.",
+                    "findings": [{
+                        "kind": "observation", "text": "The provider returned the recorded amounts.",
+                        "evidence_ids": cited_ids,
+                    }],
+                }),
+                model_id=turn_request.request.model_id, finish_reason=FinishReason.SUCCESS,
+            ),
+        )
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    assert len(sent) == 2
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == ("failed" if forged else "succeeded")
+    stored = db.get(ExpertRun, (user.id, run_id))
+    assert stored is not None
+    observed_evidence = [
+        snapshot["evidence"][0]["id"] for snapshot in stored.context["tool_reads"]
+    ]
+    assert observed_evidence == expected_evidence
+    if forged:
+        assert outcome.error_code == "invalid_evidence"
+
+
 @pytest.mark.parametrize("change", ["cancel", "revoke", "preferences", "disconnect", "model", "timezone"])
 def test_native_tool_loop_rechecks_authorization_after_first_reply(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str,
@@ -323,6 +483,59 @@ def test_native_tool_loop_rechecks_authorization_after_first_reply(
         assert outcome.state == "cancelled"
     else:
         assert outcome.state == "failed"
+
+
+def test_weight_only_native_loop_rechecks_domain_before_read(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=("weight",), include_meal_names=False,
+    ))
+    plan = _plan_connection(db, user)
+    run_id = _queue_for_connection(db, user, plan)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
+    )
+    reads = []
+    monkeypatch.setattr(
+        runs.NutritionExpertToolExecutor, "execute",
+        lambda *_args: reads.append(True) or ToolSuccess(call_id="weight-call", payload=_weight_page()),
+    )
+    sends = []
+
+    def native_turn(grant, turn_request, _timeout):
+        sends.append(turn_request)
+        ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+            data_domains=("targets",), include_meal_names=False,
+        ))
+        call = AIToolCall(
+            call_id="weight-call", name="get_weight_history",
+            arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+        )
+        return ToolTurnResult(
+            model_id=turn_request.request.model_id, calls=(call,),
+            provider_state=AIProviderState(
+                provider=ProviderKind.CHATGPT_PLAN,
+                model_id=turn_request.request.model_id,
+                payload_json=json.dumps({
+                    "version": 1, "owner": str(grant.user_id),
+                    "connection": str(grant.connection_id),
+                    "credential_version": grant.credential_version,
+                    "model": turn_request.request.model_id,
+                    "items": [{
+                        "id": "weight-item", "type": "function_call", "status": "completed",
+                        "call_id": call.call_id, "name": call.name,
+                        "arguments": call.arguments_json,
+                    }],
+                }),
+            ),
+        )
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    runs.execute_run(user.id, run_id)
+    assert len(sends) == 1 and reads == []
+    assert runs.ExpertRunService(db, owner=user).get_run(run_id).state == "failed"
 
 
 def _call_turn(grant, model_id: str) -> ToolTurnResult:
@@ -522,6 +735,42 @@ def _loop_request() -> GenerationRequest:
         model_id="synthetic-model", system_instruction="Synthetic bounded verification.",
         messages=(AIMessage(role="user", content="Synthetic test"),),
     )
+
+
+@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_weight_history"])
+def test_wrong_typed_tool_result_stops_before_another_send(monkeypatch, tool_name: str) -> None:
+    grant = _grant()
+    sends, reads, authorized_snapshots = [], [], []
+
+    def native_turn(grant, request, timeout):
+        sends.append(timeout)
+        turn = _batch_turn(grant, request.request.model_id, 1, count=1)
+        call = turn.calls[0].model_copy(update={"name": tool_name})
+        state = turn.provider_state
+        assert state is not None
+        envelope = json.loads(state.payload_json)
+        envelope["items"][0]["name"] = tool_name
+        return turn.model_copy(update={
+            "calls": (call,),
+            "provider_state": state.model_copy(update={"payload_json": json.dumps(envelope)}),
+        })
+
+    def execute(call):
+        reads.append(call.call_id)
+        wrong_page = _weight_page() if tool_name == "get_nutrition_days" else _page()
+        return ToolSuccess(call_id=call.call_id, payload=wrong_page)
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    with pytest.raises(expert_tools.ToolLoopFailure) as error:
+        expert_tools.execute_subscription_tool_turns(
+            grant, _loop_request(), timeout_seconds=30,
+            authorize_send=lambda snapshots: authorized_snapshots.append(snapshots),
+            authorize_read=lambda: None, execute_call=execute,
+            data_domains=("nutrition", "weight"),
+        )
+    assert error.value.code == "invalid_response" and not error.value.fallback_safe
+    assert len(sends) == len(reads) == 1
+    assert authorized_snapshots == [()]
 
 
 @pytest.mark.parametrize("final_answer", [False, True])

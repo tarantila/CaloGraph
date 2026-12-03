@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Literal
 from uuid import UUID
 
@@ -16,9 +17,21 @@ from app.analytics.provider_selection import (
     NutritionProviderNotReady,
     NutritionProviderUnavailable,
 )
-from app.expert.contracts import NutritionDaysPage, NutritionDaysQuery
+from app.analytics.scalar_selection import ScalarProviderNotReady, ScalarProviderUnavailable
+from app.analytics.weight_history import WeightHistorySourceUnavailable
+from app.expert.contracts import (
+    NutritionDaysPage,
+    NutritionDaysQuery,
+    WeightHistoryPage,
+    WeightHistoryQuery,
+)
 from app.expert.preferences import ExpertPreferencesService
-from app.expert.service import ExpertAccessDenied, NutritionExpertReader
+from app.expert.service import (
+    ExpertAccessDenied,
+    NutritionExpertReader,
+    WeightHistoryProviderUnavailable,
+    WeightHistoryReadInvalid,
+)
 from app.models import User
 from app.services.user_operation_lock import (
     InactiveUserOperation,
@@ -28,7 +41,7 @@ from app.services.user_operation_lock import (
 
 MAX_TOOL_RESPONSE_BYTES = 64 * 1024
 ToolErrorCode = Literal[
-    "unknown_tool", "invalid_arguments", "account_inactive", "nutrition_disabled",
+    "unknown_tool", "invalid_arguments", "account_inactive", "nutrition_disabled", "weight_disabled",
     "provider_unavailable", "provider_not_ready", "busy", "response_too_large",
     "internal_error",
 ]
@@ -41,7 +54,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -53,18 +66,28 @@ class ToolFailure(_ToolContract):
 ToolResult = ToolSuccess | ToolFailure
 
 
-def tool_catalog() -> tuple[AIToolDefinition, ...]:
-    """Return the sole allowlisted tool, using the canonical query schema."""
-    return (
-        AIToolDefinition(
+def tool_catalog(data_domains: Collection[str] = ("nutrition",)) -> tuple[AIToolDefinition, ...]:
+    """Return only allowlisted tools enabled for this request's data domains."""
+    tools: list[AIToolDefinition] = []
+    if "nutrition" in data_domains:
+        tools.append(AIToolDefinition(
             name="get_nutrition_days",
             description=(
                 "Read one bounded page of the authenticated account's canonical nutrition days. "
                 "Dates are inclusive and account-local; continue with next_after."
             ),
             parameters=NutritionDaysQuery.model_json_schema(),
-        ),
-    )
+        ))
+    if "weight" in data_domains:
+        tools.append(AIToolDefinition(
+            name="get_weight_history",
+            description=(
+                "Read one bounded page of the authenticated account's canonical weight history. "
+                "Dates are inclusive and account-local; continue with next_after."
+            ),
+            parameters=WeightHistoryQuery.model_json_schema(),
+        ))
+    return tuple(tools)
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -102,7 +125,7 @@ class NutritionExpertToolExecutor:
             return _failure("invalid", "invalid_arguments")
 
         call_id = validated_call.call_id
-        if validated_call.name != "get_nutrition_days":
+        if validated_call.name not in {"get_nutrition_days", "get_weight_history"}:
             return _failure(call_id, "unknown_tool")
 
         try:
@@ -113,28 +136,44 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query = NutritionDaysQuery.model_validate_json(
-                validated_call.arguments_json, strict=True,
-            )
+            query: NutritionDaysQuery | WeightHistoryQuery
+            if validated_call.name == "get_nutrition_days":
+                query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            else:
+                query = WeightHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
         except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError):
             return _failure(call_id, "invalid_arguments")
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
+                page: NutritionDaysPage | WeightHistoryPage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
-                if "nutrition" not in preferences.data_domains:
-                    return _failure(call_id, "nutrition_disabled")
-                page = NutritionExpertReader(
-                    self._db, owner=current_owner,
-                ).get_nutrition_days(query)
+                if validated_call.name == "get_nutrition_days":
+                    if "nutrition" not in preferences.data_domains:
+                        return _failure(call_id, "nutrition_disabled")
+                    assert isinstance(query, NutritionDaysQuery)
+                    page = NutritionExpertReader(
+                        self._db, owner=current_owner,
+                    ).get_nutrition_days(query)
+                else:
+                    if "weight" not in preferences.data_domains:
+                        return _failure(call_id, "weight_disabled")
+                    assert isinstance(query, WeightHistoryQuery)
+                    page = NutritionExpertReader(
+                        self._db, owner=current_owner,
+                    ).get_weight_history(query)
         except (InactiveUserOperation, ExpertAccessDenied):
             return _failure(call_id, "account_inactive")
         except UserOperationBusy:
             return _failure(call_id, "busy")
         except NutritionProviderUnavailable:
             return _failure(call_id, "provider_unavailable")
+        except (WeightHistoryProviderUnavailable, ScalarProviderUnavailable):
+            return _failure(call_id, "provider_unavailable")
+        except (WeightHistorySourceUnavailable, WeightHistoryReadInvalid, ScalarProviderNotReady):
+            return _failure(call_id, "provider_not_ready")
         except NutritionProviderNotReady:
             return _failure(call_id, "provider_not_ready")
         except AnalysisNutritionReadError:
