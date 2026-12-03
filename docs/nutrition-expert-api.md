@@ -33,8 +33,25 @@ present evidence. Conflicts fail the read instead of returning a partial page.
 The read excludes meal names and profile information, and skips meal-detail
 loading entirely. It never imports, projects, or changes nutrition evidence.
 
+`get_meal_evidence(MealEvidenceQuery)` is a separate internal read for one
+account-local day. It uses the same canonical provider selection and day reader
+with named meals enabled, so only safe named events from that day's winning
+provider/source are returned. The page carries the actual day winner, including
+`null` when the day has no winner; a winner with no safe names returns an empty
+meal page. Each record contains only its event UUID, date, provider, display
+name, optional meal type/time and serving, and the seven safe event-level
+nutrition metrics. Decimal values remain decimal strings in tool responses.
+Events are ordered by UUID and pages contain at most 20 records (10 by default).
+The exclusive cursor must still name a meal in the current live result, so a
+removed or otherwise stale event cannot skip current rows. These records are
+bounded evidence, not a complete food diary, and meal values are never summed
+or used to derive day totals. This capability is advertised and executed only
+when the captured run preferences include both nutrition and meal names; the
+executor rechecks both under the account-operation lock before reading.
+
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-allowlisted `get_nutrition_days` and `get_weight_history` reads. Its provider-neutral call/result
+allowlisted `get_nutrition_days`, `get_meal_evidence`, and
+`get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor

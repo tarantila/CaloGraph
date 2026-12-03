@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -19,6 +20,7 @@ NUTRITION_METRICS: tuple[NutritionMetric, ...] = (
     "fiber_g", "sugar_g", "saturated_fat_g",
 )
 Measurement = Annotated[Decimal, Field(allow_inf_nan=False)]
+CalendarDate = date
 
 
 class ExpertContract(BaseModel):
@@ -126,5 +128,43 @@ class WeightHistoryPage(ExpertContract):
     days: tuple[WeightHistoryDay, ...] = Field(min_length=1, max_length=MAX_WEIGHT_PAGE_DAYS, repr=False)
     evidence: tuple[WeightHistoryEvidence, ...] = Field(max_length=MAX_WEIGHT_PAGE_DAYS, repr=False)
     next_after: date | None = Field(
+        description="Null on the last page. Pagination is live, not a cross-request snapshot.",
+    )
+
+
+class MealEvidenceQuery(ExpertContract):
+    date: CalendarDate = Field(description="One account-local calendar date.")
+    page_size: int = Field(default=10, ge=1, le=20)
+    after: UUID | None = Field(
+        default=None,
+        description="Exclusive meal UUID from next_after; valid only while it remains in this live day's result.",
+    )
+
+
+class MealEvidenceEntry(ExpertContract):
+    id: str = Field(max_length=100, description="Reference scoped to this read, not a durable snapshot ID.")
+    event_id: UUID
+    date: CalendarDate
+    provider_key: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=512, repr=False)
+    meal_type: str | None = Field(default=None, max_length=32)
+    local_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    serving_amount: Measurement | None = Field(repr=False)
+    serving_unit: str | None = Field(default=None, max_length=32)
+    dietary_energy_kcal: Measurement | None = Field(repr=False)
+    protein_g: Measurement | None = Field(repr=False)
+    carbohydrates_g: Measurement | None = Field(repr=False)
+    fat_g: Measurement | None = Field(repr=False)
+    fiber_g: Measurement | None = Field(repr=False)
+    sugar_g: Measurement | None = Field(repr=False)
+    saturated_fat_g: Measurement | None = Field(repr=False)
+
+
+class MealEvidencePage(ExpertContract):
+    date: CalendarDate
+    timezone: str
+    provider_key: str | None = Field(default=None, max_length=64)
+    meals: tuple[MealEvidenceEntry, ...] = Field(max_length=20, repr=False)
+    next_after: UUID | None = Field(
         description="Null on the last page. Pagination is live, not a cross-request snapshot.",
     )
