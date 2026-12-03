@@ -38,6 +38,9 @@ from app.expert.context_contracts import (
     HistoryAggregate,
     MetricAggregate,
     MicronutrientCoverage,
+    NutritionCheckInWindow,
+    NutritionWindowId,
+    NutritionWindowStatus,
     ProviderCoverage,
     ScalarDailyPoint,
     ScalarHistoryAggregate,
@@ -86,9 +89,14 @@ class ExpertContextProblem(RuntimeError):
 
 
 class ContextBuilder:
-    def __init__(self, db: Session, owner: User) -> None:
+    def __init__(
+        self, db: Session, owner: User, *, include_check_in_windows: bool = False,
+        previous_check_in_coverage_end: date | None = None,
+    ) -> None:
         self._db = db
         self._owner = owner
+        self._include_check_in_windows = include_check_in_windows
+        self._previous_check_in_coverage_end = previous_check_in_coverage_end
 
     def build(self, preferences: ExpertPreferencesView) -> ExpertContext:
         try:
@@ -111,6 +119,7 @@ class ContextBuilder:
         nutrition_status: str = "disabled"
         provider_coverage: tuple[ProviderCoverage, ...] = ()
         aggregates: tuple[HistoryAggregate, ...] = ()
+        check_in_windows: tuple[NutritionCheckInWindow, ...] = ()
         daily: tuple[DailyNutritionDetail, ...] = ()
         micronutrients: tuple[MicronutrientCoverage, ...] = ()
         targets_status = "disabled"
@@ -122,7 +131,8 @@ class ContextBuilder:
                 coverage_starts.append(target_start)
 
         if "nutrition" in enabled:
-            nutrition_start, nutrition_status, provider_coverage, aggregates, daily, micronutrients = (
+            (nutrition_start, nutrition_status, provider_coverage, aggregates, daily,
+             micronutrients, check_in_windows) = (
                 self._nutrition_history(today, preferences, target_rows)
             )
             if nutrition_start is not None:
@@ -194,6 +204,7 @@ class ContextBuilder:
             recent_detail_start=today - timedelta(days=RECENT_DETAIL_DAYS - 1),
             daily_nutrition=daily,
             aggregates=aggregates,
+            nutrition_check_in_windows=check_in_windows,
             micronutrients=micronutrients,
             nutrition_status=nutrition_status,
             provider_coverage=provider_coverage,
@@ -220,6 +231,7 @@ class ContextBuilder:
     ) -> tuple[
         date | None, str, tuple[ProviderCoverage, ...], tuple[HistoryAggregate, ...],
         tuple[DailyNutritionDetail, ...], tuple[MicronutrientCoverage, ...],
+        tuple[NutritionCheckInWindow, ...],
     ]:
         try:
             selection = resolve_nutrition_provider(
@@ -228,7 +240,7 @@ class ContextBuilder:
         except NutritionProviderSelectionError:
             raise ExpertContextProblem("nutrition_provider_unavailable") from None
         if selection is None:
-            return None, "no_records", (), (), (), ()
+            return None, "no_records", (), (), (), (), ()
 
         sources = selection.provider_sources or ((selection.provider_key, selection.source_instance_id),)
         bounds: list[tuple[date | None, date | None]] = []
@@ -250,7 +262,7 @@ class ContextBuilder:
             bounds.append((bounds_row[0], bounds_row[1]))
         candidates = [bound for pair in bounds for bound in pair if bound is not None]
         if not candidates:
-            return None, "no_records", (), (), (), ()
+            return None, "no_records", (), (), (), (), ()
         start, candidate_end = min(candidates), max(candidates)
         if candidate_end > today:
             raise ExpertContextProblem("nutrition_history_incomplete")
@@ -325,6 +337,12 @@ class ContextBuilder:
                     days_with_data=nutrient_counts.get(metric, 0),
                 )
                 for metric in nutrient_units
+            ),
+            (
+                _nutrition_check_in_windows(
+                    raw_days, start, today, target_rows, self._previous_check_in_coverage_end,
+                )
+                if self._include_check_in_windows else ()
             ),
         )
 
@@ -499,47 +517,144 @@ def _aggregate_history(
 ) -> tuple[HistoryAggregate, ...]:
     result = []
     for granularity, start, end in _summary_ranges(coverage_start, today):
-        keys = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
-        metrics = []
-        for metric in NUTRITION_METRICS:
-            values = [rows.get(day, (None, {}, ()))[1].get(metric) for day in keys]
-            present = [value for value in values if value is not None]
-            total = sum(present, Decimal()) if present else None
-            metrics.append(MetricAggregate(
-                metric=metric, count=len(present), total=total,
-                mean=total / len(present) if total is not None else None,
-            ))
-        nutrition_days = [day for day in keys if any(
-            value is not None for value in rows.get(day, (None, {}, ()))[1].values()
-        )]
-        provider_counts: dict[str, int] = defaultdict(int)
-        for day in keys:
-            provider = rows.get(day, (None, {}, ()))[0]
-            if provider is not None:
-                provider_counts[provider] += 1
-        target_values: list[Decimal] = []
-        calorie_differences: list[Decimal] = []
-        for day in keys:
-            target = _target_for(target_rows, day)
-            calories = rows.get(day, (None, {}, ()))[1].get("dietary_energy_kcal")
-            if target is not None:
-                target_values.append(target.calories_kcal)
-                if calories is not None:
-                    calorie_differences.append(calories - target.calories_kcal)
+        summary = _aggregate_range(rows, start, end, target_rows)
         result.append(HistoryAggregate(
             evidence_id=(f"nutrition:{granularity}:{start.isoformat()}:{end.isoformat()}"),
             granularity=granularity, start=start, end=end,
-            calendar_days=len(keys), nutrition_days_with_data=len(nutrition_days),
-            metrics=tuple(metrics),
-            providers=tuple(ProviderCoverage(provider_key=key, days_with_data=count)
-                            for key, count in sorted(provider_counts.items())),
-            target_days=len(target_values),
-            target_calories_kcal=sum(target_values, Decimal()) if target_values else None,
-            calories_vs_target_kcal=(
-                sum(calorie_differences, Decimal()) if calorie_differences else None
-            ),
+            calendar_days=summary[0], nutrition_days_with_data=summary[1],
+            metrics=summary[2], providers=summary[3], target_days=summary[4],
+            target_calories_kcal=summary[5], calories_vs_target_kcal=summary[6],
         ))
     return tuple(result)
+
+
+def _aggregate_range(
+    rows: dict[date, tuple[str | None, dict[str, Decimal | None], tuple[str, ...]]],
+    start: date, end: date, target_rows: list[_Target],
+) -> tuple[int, int, tuple[MetricAggregate, ...], tuple[ProviderCoverage, ...], int, Decimal | None, Decimal | None]:
+    """Shared canonical arithmetic for long-history and check-in summaries."""
+    keys = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+    metrics = []
+    for metric in NUTRITION_METRICS:
+        values = [rows.get(day, (None, {}, ()))[1].get(metric) for day in keys]
+        present = [value for value in values if value is not None]
+        total = sum(present, Decimal()) if present else None
+        metrics.append(MetricAggregate(
+            metric=metric, count=len(present), total=total,
+            mean=total / len(present) if total is not None else None,
+        ))
+    nutrition_days = [day for day in keys if any(
+        value is not None for value in rows.get(day, (None, {}, ()))[1].values()
+    )]
+    provider_counts: dict[str, int] = defaultdict(int)
+    for day in keys:
+        provider = rows.get(day, (None, {}, ()))[0]
+        if provider is not None:
+            provider_counts[provider] += 1
+    target_values: list[Decimal] = []
+    calorie_differences: list[Decimal] = []
+    for day in keys:
+        target = _target_for(target_rows, day)
+        calories = rows.get(day, (None, {}, ()))[1].get("dietary_energy_kcal")
+        if target is not None:
+            target_values.append(target.calories_kcal)
+            if calories is not None:
+                calorie_differences.append(calories - target.calories_kcal)
+    return (
+        len(keys), len(nutrition_days), tuple(metrics),
+        tuple(ProviderCoverage(provider_key=key, days_with_data=count)
+              for key, count in sorted(provider_counts.items())),
+        len(target_values),
+        sum(target_values, Decimal()) if target_values else None,
+        sum(calorie_differences, Decimal()) if calorie_differences else None,
+    )
+
+
+def _nutrition_check_in_windows(
+    rows: dict[date, tuple[str | None, dict[str, Decimal | None], tuple[str, ...]]],
+    history_start: date, today: date, targets: list[_Target], anchor: date | None,
+) -> tuple[NutritionCheckInWindow, ...]:
+    windows: list[NutritionCheckInWindow] = []
+
+    def add(window_id: NutritionWindowId, requested_start: date | None, requested_end: date | None,
+            *, unavailable_status: NutritionWindowStatus | None = None) -> None:
+        status: NutritionWindowStatus
+        if unavailable_status is not None or requested_start is None or requested_end is None:
+            status = unavailable_status or "unavailable"
+            label_day = today
+            evidence_id = f"nutrition:window:{window_id}:{label_day.isoformat()}:{label_day.isoformat()}"
+            windows.append(NutritionCheckInWindow(
+                evidence_id=evidence_id, window_id=window_id, status=status,
+                requested_start=requested_start, requested_end=requested_end,
+                covered_start=None, covered_end=None, requested_calendar_days=0,
+                covered_calendar_days=0, nutrition_days_with_data=0, metrics=(), providers=(),
+            ))
+            return
+        requested_days = (requested_end - requested_start).days + 1
+        if requested_days > MAX_CONTEXT_HISTORY_DAYS or requested_end < history_start:
+            status = "unavailable"
+            covered_start = covered_end = None
+            covered_days = 0
+            aggregate = None
+        else:
+            covered_start = max(requested_start, history_start)
+            covered_end = requested_end
+            covered_days = (covered_end - covered_start).days + 1
+            status = "clipped" if covered_start != requested_start else "available"
+            aggregate = _aggregate_range(rows, covered_start, covered_end, targets)
+        id_start = covered_start or requested_start
+        id_end = covered_end or requested_end
+        windows.append(NutritionCheckInWindow(
+            evidence_id=f"nutrition:window:{window_id}:{id_start.isoformat()}:{id_end.isoformat()}",
+            window_id=window_id, status=status,
+            requested_start=requested_start, requested_end=requested_end,
+            covered_start=covered_start, covered_end=covered_end,
+            requested_calendar_days=requested_days, covered_calendar_days=covered_days,
+            nutrition_days_with_data=aggregate[1] if aggregate else 0,
+            metrics=aggregate[2] if aggregate else (), providers=aggregate[3] if aggregate else (),
+            target_days=aggregate[4] if aggregate else 0,
+            target_calories_kcal=aggregate[5] if aggregate else None,
+            calories_vs_target_kcal=aggregate[6] if aggregate else None,
+        ))
+
+    window_specs: tuple[tuple[int, NutritionWindowId, NutritionWindowId], ...] = (
+        (7, "trailing_7", "previous_7"),
+        (30, "trailing_30", "previous_30"),
+    )
+    for length, current_id, previous_id in window_specs:
+        current_start: date | None = None
+        previous_start: date | None = None
+        previous_end: date | None = None
+        try:
+            current_start = today - timedelta(days=length - 1)
+            previous_end = current_start - timedelta(days=1)
+            previous_start = previous_end - timedelta(days=length - 1)
+        except OverflowError:
+            current_start = previous_start = previous_end = None
+        add(current_id, current_start, today)
+        add(previous_id, previous_start, previous_end)
+
+    if anchor is None:
+        return tuple(windows)
+    if anchor > today:
+        add("since_previous", None, None, unavailable_status="invalid_anchor")
+        add("previous_since_previous", None, None, unavailable_status="invalid_anchor")
+    elif anchor == today:
+        add("since_previous", None, None, unavailable_status="no_new_days")
+        add("previous_since_previous", None, None, unavailable_status="no_new_days")
+    else:
+        current_start = None
+        previous_start = None
+        previous_end = None
+        try:
+            current_start = anchor + timedelta(days=1)
+            previous_end = anchor
+            previous_start = previous_end - timedelta(days=(today - current_start).days)
+        except OverflowError:
+            current_start = previous_start = previous_end = None
+        add("since_previous", current_start, today)
+        add("previous_since_previous", previous_start, previous_end)
+    return tuple(windows)
 
 
 def _summary_ranges(start: date, today: date) -> tuple[tuple[str, date, date], ...]:

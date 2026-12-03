@@ -51,6 +51,22 @@ notes are read only when their corresponding domains are enabled. Building this
 context does not grant permission to send it; the durable run service rechecks the
 active account and purpose-specific consent immediately before an outbound send.
 
+Formal analysis runs also include up to six deterministic nutrition check-in
+windows calculated from the same complete canonical nutrition-day snapshot:
+trailing 7 and 30 account-local calendar days, the immediately preceding
+equal-length comparisons, and (after a prior successful analysis) the days since
+that analysis's coverage end plus its preceding equal-length comparison. The
+requested and actually covered dates and day counts are explicit. If available
+nutrition history clips a requested period, only its covered interval is
+summarized; a comparison wholly before the history start is marked unavailable,
+not represented as zero. Missing days and per-metric presence remain visible;
+presence does not establish a complete food diary. A same-day repeat is marked
+as having no new calendar days and does not assert that records for that day
+were unchanged. A future anchor is marked
+invalid. These private windows add no reads, change no historical aggregate, and
+are not populated for chat context. The long-term history remains available
+alongside the windows.
+
 ## Data-domain preferences
 
 `GET /api/v1/settings/expert` returns the authenticated account's

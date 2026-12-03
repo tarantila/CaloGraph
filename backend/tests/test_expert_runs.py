@@ -1164,7 +1164,10 @@ def test_unknown_answer_evidence_ids_are_rejected(db: Session, user: User, monke
     assert result.state == "failed" and result.error_code == "invalid_evidence" and result.answer is None
 
 
-def test_analysis_anchor_uses_previous_analysis_not_newer_chat(db: Session, user: User, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("mode", ["analysis", "chat"])
+def test_run_windows_use_previous_analysis_not_newer_chat(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
     # A completed analysis in another conversation is the durable coverage anchor.
     old_conversation, old_payload, _ = _prepare(db, user, mode="analysis")
     previous = ExpertRun(
@@ -1188,10 +1191,16 @@ def test_analysis_anchor_uses_previous_analysis_not_newer_chat(db: Session, user
     )
     db.add_all([previous, newer_chat])
     db.commit()
-    analysis_conversation, analysis_payload, _ = _prepare(db, user, mode="analysis")
+    analysis_conversation, analysis_payload, _ = _prepare(db, user, mode=mode)
     identifier = uuid4()
     runs.ExpertRunService(db, owner=user).put_run(analysis_conversation, identifier, analysis_payload)
-    monkeypatch.setattr(runs, "ContextBuilder", lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(end=date(2026, 1, 3))))
+    def build_context(_db, *, owner, include_check_in_windows, previous_check_in_coverage_end):
+        assert owner.id == user.id
+        assert include_check_in_windows is (mode == "analysis")
+        assert previous_check_in_coverage_end == (date(2025, 12, 31) if mode == "analysis" else None)
+        return SimpleNamespace(build=lambda _prefs: _context(end=date(2026, 1, 3)))
+
+    monkeypatch.setattr(runs, "ContextBuilder", build_context)
     captured = []
     monkeypatch.setattr(runs, "generate", lambda _kind, **kwargs: captured.append(kwargs["request"].system_instruction) or _success())
     runs.execute_run(user.id, identifier)

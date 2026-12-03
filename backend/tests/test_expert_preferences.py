@@ -256,7 +256,10 @@ def test_context_reads_full_selected_fallback_history_in_bounded_chunks(
         metrics=[SimpleNamespace(metric_key=item.metric_type, total=None, days_with_data=0)
                  for item in MICRONUTRIENTS],
     ))
-    result = ContextBuilder(db, user).build(ExpertPreferencesView(
+    result = ContextBuilder(
+        db, user, include_check_in_windows=True,
+        previous_check_in_coverage_end=today - timedelta(days=8),
+    ).build(ExpertPreferencesView(
         data_domains=("nutrition",), include_meal_names=False, configuration_version=1,
     ))
     history_calls = [(start, end) for start, end, meals in nutrition_calls if not meals]
@@ -265,6 +268,11 @@ def test_context_reads_full_selected_fallback_history_in_bounded_chunks(
     assert result.coverage_complete is True
     assert len(history_calls) == 3
     assert all((end - start).days + 1 <= 365 for start, end in history_calls)
+    assert len(result.nutrition_check_in_windows) == 6
+    since_previous = next(
+        item for item in result.nutrition_check_in_windows if item.window_id == "since_previous"
+    )
+    assert since_previous.requested_calendar_days == 8
     assert result.provider_coverage == (ProviderCoverage(provider_key="analysis_demo", days_with_data=1),)
     old_period = next(item for item in result.aggregates if item.start <= earliest <= item.end)
     assert old_period.metrics[0].total == Decimal("0")
