@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.ai.connections import ConnectionProblem
+from app.analytics.nutrition_micronutrients import AnalysisMicronutrientReadError
 from app.analytics.provider_selection import NutritionProviderSelection
 from app.expert.context import (
     ContextBuilder,
@@ -16,8 +17,9 @@ from app.expert.context import (
     _aggregate_history,
     _chunks,
     _Target,
+    _validate_micronutrient_chunk,
 )
-from app.expert.context_contracts import ProviderCoverage
+from app.expert.context_contracts import MicronutrientCoverage, ProviderCoverage
 from app.expert.preferences import DEFAULT_DATA_DOMAINS, ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut, ExpertPreferencesView
 from app.micronutrients import MICRONUTRIENTS
@@ -244,18 +246,47 @@ def test_context_reads_full_selected_fallback_history_in_bounded_chunks(
         return SimpleNamespace(days=[
             SimpleNamespace(
                 date=start + timedelta(days=offset),
-                provider_key=("analysis_demo" if start + timedelta(days=offset) == earliest else None),
+                provider_key=(
+                    "analysis_demo" if start + timedelta(days=offset) == earliest
+                    else "apple_health" if start + timedelta(days=offset) == today - timedelta(days=2)
+                    else None
+                ),
                 meals=[],
-                **(values if start + timedelta(days=offset) == earliest else {key: None for key in values}),
+                **(
+                    values if start + timedelta(days=offset) == earliest
+                    else {**values, "dietary_energy_kcal": Decimal("100")}
+                    if start + timedelta(days=offset) == today - timedelta(days=2)
+                    else {key: None for key in values}
+                ),
             )
             for offset in range((end - start).days + 1)
         ])
 
     monkeypatch.setattr(context_module, "read_analysis_nutrition", fake_nutrition)
-    monkeypatch.setattr(context_module, "read_analysis_micronutrients", lambda _db, **kwargs: SimpleNamespace(
-        metrics=[SimpleNamespace(metric_key=item.metric_type, total=None, days_with_data=0)
-                 for item in MICRONUTRIENTS],
-    ))
+    micronutrient_calls: list[tuple[date, date]] = []
+
+    def fake_micronutrients(_db, *, start: date, end: date, **kwargs):
+        micronutrient_calls.append((start, end))
+        present = []
+        if start <= earliest <= end:
+            present.append((Decimal("0"), "analysis_demo"))
+        if start <= today - timedelta(days=2) <= end:
+            present.append((Decimal("10"), "apple_health"))
+        metrics = []
+        for item in MICRONUTRIENTS:
+            values = present if item.metric_type == "vitamin_a_ug" else []
+            contributors = [
+                SimpleNamespace(provider_key=provider_key, days_with_data=1)
+                for _, provider_key in values
+            ]
+            metrics.append(SimpleNamespace(
+                metric_key=item.metric_type, unit=item.unit,
+                total=sum((value for value, _ in values), Decimal()) if values else None,
+                days_with_data=len(values), contributors=contributors,
+            ))
+        return SimpleNamespace(metrics=metrics)
+
+    monkeypatch.setattr(context_module, "read_analysis_micronutrients", fake_micronutrients)
     result = ContextBuilder(
         db, user, include_check_in_windows=True,
         previous_check_in_coverage_end=today - timedelta(days=8),
@@ -268,13 +299,202 @@ def test_context_reads_full_selected_fallback_history_in_bounded_chunks(
     assert result.coverage_complete is True
     assert len(history_calls) == 3
     assert all((end - start).days + 1 <= 365 for start, end in history_calls)
+    assert micronutrient_calls == history_calls
     assert len(result.nutrition_check_in_windows) == 6
     since_previous = next(
         item for item in result.nutrition_check_in_windows if item.window_id == "since_previous"
     )
     assert since_previous.requested_calendar_days == 8
-    assert result.provider_coverage == (ProviderCoverage(provider_key="analysis_demo", days_with_data=1),)
+    assert result.provider_coverage == (
+        ProviderCoverage(provider_key="analysis_demo", days_with_data=1),
+        ProviderCoverage(provider_key="apple_health", days_with_data=1),
+    )
     old_period = next(item for item in result.aggregates if item.start <= earliest <= item.end)
     assert old_period.metrics[0].total == Decimal("0")
     assert old_period.metrics[0].count == 1
     assert old_period.metrics[1].total == Decimal("0")
+    vitamin_a = next(item for item in result.micronutrients if item.metric == "vitamin_a_ug")
+    assert vitamin_a.calendar_days == 801
+    assert vitamin_a.nutrition_days_with_data == 2
+    assert vitamin_a.total == Decimal("10") and vitamin_a.mean_recorded == Decimal("5")
+    assert vitamin_a.coverage_percent == Decimal("100")
+    assert [(item.provider_key, item.days_with_data) for item in vitamin_a.contributors or ()] == [
+        ("analysis_demo", 1), ("apple_health", 1),
+    ]
+
+
+@pytest.mark.parametrize("valid_days", [10, 0])
+@pytest.mark.parametrize("nutrient_total", [Decimal("10"), Decimal("-10")])
+def test_micronutrient_presence_uses_canonical_nutrition_day_denominator(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, valid_days: int, nutrient_total: Decimal,
+) -> None:
+    import app.expert.context as context_module
+
+    start = date(2026, 11, 20)
+    today = start + timedelta(days=13)
+    earlier = start - timedelta(days=100)
+    apple_source = apple_health_source_instance_id(user.id)
+    fallback_source = demo_source_instance_id(user.id)
+    selection = NutritionProviderSelection(
+        "apple_health", apple_source,
+        (("apple_health", apple_source), ("analysis_demo", fallback_source)),
+    )
+
+    # Selected-source bounds establish the nutrient history. A still earlier
+    # target (and mocked weight period) must not change its start boundary.
+    for local_day in (start, today):
+        run = NutritionIngestionRun(
+            user_id=user.id, provider_key="apple_health", source_instance_id=apple_source,
+            status="completed", coverage_state=CoverageState.COMPLETE.value,
+        )
+        db.add(run)
+        db.flush()
+        db.add(NutritionSourceObservation(
+            user_id=user.id, ingestion_run_id=run.id, provider_key="apple_health",
+            source_instance_id=apple_source, observation_kind=ObservationKind.DAILY_SUMMARY.value,
+            source_namespace="synthetic", source_revision=1,
+            observation_fingerprint=uuid4().hex * 2, local_date=local_day,
+            presence_state=PresenceState.SUPPLIED.value,
+            coverage_state=CoverageState.COMPLETE.value,
+            resolution_state=ResolutionState.RESOLVED.value,
+            lineage_state=LineageState.CONFIRMED.value,
+        ))
+    db.commit()
+    class FixedDateTime:
+        @staticmethod
+        def now(tz=None):
+            value = datetime(2026, 12, 3, 12, tzinfo=UTC)
+            return value.astimezone(tz) if tz else value
+
+    monkeypatch.setattr(context_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(context_module, "resolve_nutrition_provider", lambda *a, **k: selection)
+
+    def fake_nutrition(_db, *, start: date, end: date, include_meals: bool, **kwargs):
+        assert not include_meals
+        return SimpleNamespace(days=[
+            SimpleNamespace(
+                date=start + timedelta(days=offset),
+                provider_key="apple_health" if offset < valid_days else None,
+                meals=[],
+                **{
+                    metric: Decimal("1000")
+                    if metric == "dietary_energy_kcal" and offset < valid_days else None
+                    for metric in (
+                        "dietary_energy_kcal", "protein_g", "carbohydrates_g", "fat_g",
+                        "fiber_g", "sugar_g", "saturated_fat_g",
+                    )
+                },
+            )
+            for offset in range((end - start).days + 1)
+        ])
+
+    monkeypatch.setattr(context_module, "read_analysis_nutrition", fake_nutrition)
+
+    micronutrient_calls: list[tuple[date, date]] = []
+
+    def fake_micronutrients(_db, *, start: date, end: date, **kwargs):
+        micronutrient_calls.append((start, end))
+        metrics = []
+        for item in MICRONUTRIENTS:
+            if valid_days and item.metric_type == "iron_mg":
+                total, count = nutrient_total, 2
+            elif valid_days and item.metric_type == "thiamin_mg":
+                total, count = Decimal("0"), 1
+            else:
+                total, count = None, 0
+            metrics.append(SimpleNamespace(
+                metric_key=item.metric_type, unit=item.unit, total=total,
+                days_with_data=count,
+                contributors=(
+                    [SimpleNamespace(provider_key="apple_health", days_with_data=count)]
+                    if count else []
+                ),
+            ))
+        return SimpleNamespace(metrics=metrics)
+
+    monkeypatch.setattr(context_module, "read_analysis_micronutrients", fake_micronutrients)
+    builder = ContextBuilder(db, user)
+    monkeypatch.setattr(builder, "_weight_history", lambda _today: (
+        earlier, ((earlier, Decimal("70")),), {earlier: "weight-synthetic"},
+    ))
+    result = builder.build(ExpertPreferencesView(
+        data_domains=("nutrition", "targets", "weight"),
+        include_meal_names=False, configuration_version=1,
+    ))
+
+    iron = next(item for item in result.micronutrients if item.metric == "iron_mg")
+    thiamin = next(item for item in result.micronutrients if item.metric == "thiamin_mg")
+    missing = next(item for item in result.micronutrients if item.metric == "vitamin_b12_ug")
+    assert result.coverage_start is not None and result.coverage_start < start
+    assert iron.nutrition_start == start and iron.nutrition_end == today
+    assert micronutrient_calls == [(start, today)]
+    assert iron.calendar_days == 14
+    assert iron.nutrition_days_with_data == valid_days
+    if valid_days:
+        assert (iron.total, iron.days_with_data) == (nutrient_total, 2)
+        assert iron.mean_recorded == nutrient_total / 2
+        assert iron.coverage_percent == Decimal("20")
+        assert [(item.provider_key, item.days_with_data) for item in iron.contributors or ()] == [
+            ("apple_health", 2),
+        ]
+        assert (thiamin.total, thiamin.mean_recorded, thiamin.coverage_percent) == (
+            Decimal("0"), Decimal("0"), Decimal("10"),
+        )
+    else:
+        assert iron.total is None and iron.mean_recorded is None
+        assert iron.coverage_percent is None and iron.contributors == ()
+    assert missing.total is None and missing.days_with_data == 0
+
+
+def test_legacy_micronutrient_records_keep_new_coverage_fields_unknown() -> None:
+    record = MicronutrientCoverage.model_validate({
+        "evidence_id": "nutrition:micronutrient:iron_mg:all-available",
+        "metric": "iron_mg", "unit": "mg", "total": "5", "days_with_data": 1,
+    })
+    assert record.total == Decimal("5") and record.days_with_data == 1
+    assert record.nutrition_start is None and record.nutrition_end is None
+    assert record.calendar_days is None and record.nutrition_days_with_data is None
+    assert record.coverage_percent is None and record.mean_recorded is None
+    assert record.contributors is None
+
+
+def test_micronutrient_chunk_rejects_catalog_and_provider_count_mismatches() -> None:
+    expected_units = {item.metric_type: item.unit for item in MICRONUTRIENTS}
+    base = [SimpleNamespace(
+        metric_key=item.metric_type, unit=item.unit, total=None, days_with_data=0, contributors=[],
+    ) for item in MICRONUTRIENTS]
+    canonical_providers = {"winner-a": 2, "winner-b": 1}
+    selected_providers = set(canonical_providers)
+
+    assert len(_validate_micronutrient_chunk(
+        base, expected_units=expected_units, canonical_provider_counts=canonical_providers,
+        selected_provider_keys=selected_providers,
+    )) == len(MICRONUTRIENTS)
+
+    invalid_catalogs = (
+        base[:-1],
+        [*base, base[0]],
+        [*base[:-1], SimpleNamespace(
+            metric_key="unknown_metric", unit="mg", total=None, days_with_data=0, contributors=[],
+        )],
+    )
+    for metrics in invalid_catalogs:
+        with pytest.raises(AnalysisMicronutrientReadError):
+            _validate_micronutrient_chunk(
+                metrics, expected_units=expected_units,
+                canonical_provider_counts=canonical_providers,
+                selected_provider_keys=selected_providers,
+            )
+
+    invalid_aggregate = list(base)
+    invalid_aggregate[0] = SimpleNamespace(
+        metric_key=base[0].metric_key, unit=base[0].unit, total=Decimal("10"),
+        days_with_data=2,
+        contributors=[SimpleNamespace(provider_key="winner-b", days_with_data=2)],
+    )
+    with pytest.raises(AnalysisMicronutrientReadError):
+        _validate_micronutrient_chunk(
+            invalid_aggregate, expected_units=expected_units,
+            canonical_provider_counts=canonical_providers,
+            selected_provider_keys=selected_providers,
+        )

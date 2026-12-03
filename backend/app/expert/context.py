@@ -295,7 +295,10 @@ class ContextBuilder:
         raw_days: dict[date, tuple[str | None, dict[str, Decimal | None], tuple[str, ...]]] = {}
         nutrient_totals: dict[str, Decimal] = defaultdict(Decimal)
         nutrient_counts: dict[str, int] = defaultdict(int)
+        nutrient_contributors: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        nutrition_days_with_data = 0
         nutrient_units = {item.metric_type: item.unit for item in MICRONUTRIENTS}
+        selected_provider_keys = {provider_key for provider_key, _ in sources}
         for chunk_start, chunk_end in _chunks(start, today):
             try:
                 canonical = read_analysis_nutrition(
@@ -303,9 +306,18 @@ class ContextBuilder:
                     start=chunk_start, end=chunk_end, include_meals=False,
                 )
                 expected = (chunk_end - chunk_start).days + 1
-                if len(canonical.days) != expected:
+                expected_dates = tuple(
+                    chunk_start + timedelta(days=offset) for offset in range(expected)
+                )
+                if tuple(row.date for row in canonical.days) != expected_dates:
                     raise AnalysisNutritionReadError("incomplete canonical period")
+                canonical_provider_counts: dict[str, int] = defaultdict(int)
                 for row in canonical.days:
+                    if row.provider_key is not None:
+                        if row.provider_key not in selected_provider_keys:
+                            raise AnalysisNutritionReadError("unselected canonical provider")
+                        nutrition_days_with_data += 1
+                        canonical_provider_counts[row.provider_key] += 1
                     raw_days[row.date] = (
                         row.provider_key,
                         {metric: getattr(row, metric) for metric in NUTRITION_METRICS},
@@ -315,13 +327,18 @@ class ContextBuilder:
                     self._db, user_id=self._owner.id, selection=selection,
                     start=chunk_start, end=chunk_end, metric_key=None,
                 )
-                if len(micronutrient_result.metrics) != len(MICRONUTRIENTS):
-                    raise AnalysisMicronutrientReadError("incomplete canonical nutrient period")
-                for metric_result in micronutrient_result.metrics:
-                    metric = metric_result.metric_key
-                    if metric_result.total is not None:
-                        nutrient_totals[metric] += metric_result.total
-                    nutrient_counts[metric] += metric_result.days_with_data
+                validated_metrics = _validate_micronutrient_chunk(
+                    micronutrient_result.metrics,
+                    expected_units=nutrient_units,
+                    canonical_provider_counts=canonical_provider_counts,
+                    selected_provider_keys=selected_provider_keys,
+                )
+                for metric, (total, count, contributors) in validated_metrics.items():
+                    if total is not None:
+                        nutrient_totals[metric] += total
+                    nutrient_counts[metric] += count
+                    for provider_key, contributor_count in contributors.items():
+                        nutrient_contributors[metric][provider_key] += contributor_count
             except (AnalysisNutritionReadError, AnalysisMicronutrientReadError, ValueError, TypeError, KeyError):
                 raise ExpertContextProblem("nutrition_history_incomplete") from None
 
@@ -358,6 +375,23 @@ class ContextBuilder:
                     metric=metric, unit=nutrient_units[metric],
                     total=nutrient_totals.get(metric) if nutrient_counts.get(metric, 0) else None,
                     days_with_data=nutrient_counts.get(metric, 0),
+                    nutrition_start=start,
+                    nutrition_end=today,
+                    calendar_days=(today - start).days + 1,
+                    nutrition_days_with_data=nutrition_days_with_data,
+                    coverage_percent=(
+                        Decimal(nutrient_counts.get(metric, 0)) * Decimal(100)
+                        / Decimal(nutrition_days_with_data)
+                        if nutrition_days_with_data else None
+                    ),
+                    mean_recorded=(
+                        nutrient_totals[metric] / nutrient_counts[metric]
+                        if nutrient_counts.get(metric, 0) else None
+                    ),
+                    contributors=tuple(
+                        ProviderCoverage(provider_key=provider_key, days_with_data=count)
+                        for provider_key, count in sorted(nutrient_contributors[metric].items())
+                    ),
                 )
                 for metric in nutrient_units
             ),
@@ -521,6 +555,66 @@ def _chunks(start: date, end: date) -> Iterator[tuple[date, date]]:
         chunk_end = min(cursor + timedelta(days=READ_CHUNK_DAYS - 1), end)
         yield cursor, chunk_end
         cursor = chunk_end + timedelta(days=1)
+
+
+def _validate_micronutrient_chunk(
+    metrics: object,
+    *,
+    expected_units: Mapping[str, str],
+    canonical_provider_counts: Mapping[str, int],
+    selected_provider_keys: set[str],
+) -> dict[str, tuple[Decimal | None, int, dict[str, int]]]:
+    """Validate reader aggregates against the already-read canonical day matrix."""
+    if not isinstance(metrics, (list, tuple)):
+        raise AnalysisMicronutrientReadError("invalid canonical nutrient catalog")
+    metric_keys = [getattr(metric, "metric_key", None) for metric in metrics]
+    if (
+        len(metric_keys) != len(expected_units)
+        or len(set(metric_keys)) != len(metric_keys)
+        or set(metric_keys) != set(expected_units)
+    ):
+        raise AnalysisMicronutrientReadError("invalid canonical nutrient catalog")
+
+    result: dict[str, tuple[Decimal | None, int, dict[str, int]]] = {}
+    for metric_result in metrics:
+        metric = metric_result.metric_key
+        if getattr(metric_result, "unit", None) != expected_units[metric]:
+            raise AnalysisMicronutrientReadError("invalid canonical nutrient unit")
+        count = getattr(metric_result, "days_with_data", None)
+        total = getattr(metric_result, "total", None)
+        contributors = getattr(metric_result, "contributors", None)
+        if (
+            type(count) is not int
+            or count < 0
+            or (
+                total is not None
+                and (not isinstance(total, Decimal) or not total.is_finite())
+            )
+            or (count == 0) != (total is None)
+            or not isinstance(contributors, (list, tuple))
+        ):
+            raise AnalysisMicronutrientReadError("inconsistent canonical nutrient aggregate")
+
+        provider_counts: dict[str, int] = {}
+        for contributor in contributors:
+            provider_key = getattr(contributor, "provider_key", None)
+            contributor_count = getattr(contributor, "days_with_data", None)
+            if (
+                not isinstance(provider_key, str)
+                or provider_key not in selected_provider_keys
+                or provider_key in provider_counts
+                or type(contributor_count) is not int
+                or contributor_count <= 0
+                or contributor_count > canonical_provider_counts.get(provider_key, 0)
+            ):
+                raise AnalysisMicronutrientReadError("inconsistent canonical nutrient contributors")
+            provider_counts[provider_key] = contributor_count
+        if sum(provider_counts.values()) != count:
+            raise AnalysisMicronutrientReadError("inconsistent canonical nutrient contributors")
+        if count > sum(canonical_provider_counts.values()):
+            raise AnalysisMicronutrientReadError("canonical nutrient count exceeds nutrition coverage")
+        result[metric] = (total, count, provider_counts)
+    return result
 
 
 def _period_start(day: date, granularity: str) -> date:

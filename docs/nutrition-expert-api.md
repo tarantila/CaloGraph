@@ -67,6 +67,19 @@ invalid. These private windows add no reads, change no historical aggregate, and
 are not populated for chat context. The long-term history remains available
 alongside the windows.
 
+Each private all-history micronutrient record also reports its own nutrition
+history start/end and calendar span, the count of selected canonical nutrition
+days, each nutrient's recorded-day count and coverage percentage, and its
+contributing providers. The denominator is canonical nutrition days with a
+selected whole-day provider, not the overall context span or calendar days;
+earlier targets or weight data do not extend the nutrient period. Coverage means
+only that a value was recorded. Missing values remain missing, while an explicit
+zero is present. `mean_recorded` is the total divided by days that supplied that
+nutrient, so it differs from legacy chart averages that use their existing
+denominator. Neither measure establishes food-diary completeness, adequacy, or a
+deficiency; neither may be used to infer supplement or medical needs. The
+existing chart and its compatibility behavior are unchanged.
+
 When weight or activity is enabled, formal analysis also receives up to six
 scalar check-in windows over those same planned intervals, clipped independently
 to that domain's canonical history start. They reuse the already-loaded daily
