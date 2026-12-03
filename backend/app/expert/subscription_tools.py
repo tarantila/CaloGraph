@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from pydantic import ValidationError
 
@@ -21,7 +21,7 @@ from app.ai.contracts import (
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
-from app.expert.contracts import NutritionDaysPage
+from app.expert.contracts import NutritionDaysPage, WeightHistoryPage
 from app.expert.tools import ToolFailure, ToolResult, ToolSuccess, tool_catalog
 
 MAX_TOOL_ROUNDS = 3
@@ -92,16 +92,19 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
     checked = ToolSuccess.model_validate(result.model_dump(mode="python", warnings=False), strict=True)
     if checked.status != "success":
         raise ValueError
-    page = NutritionDaysPage.model_validate(
-        checked.payload.model_dump(mode="python", warnings=False), strict=True,
-    )
+    page_type = NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage) else WeightHistoryPage
+    page = page_type.model_validate(checked.payload.model_dump(mode="python", warnings=False), strict=True)
     names: dict[str, str] = {}
     evidence: list[dict[str, object]] = []
     for item in page.evidence:
         if item.id in names:
             raise ValueError
-        canonical_suffix = item.id.removeprefix("nutrition:")
-        names[item.id] = f"nutrition:tool:{ordinal}:{canonical_suffix}"
+        if isinstance(page, NutritionDaysPage):
+            canonical_suffix = item.id.removeprefix("nutrition:")
+            names[item.id] = f"nutrition:tool:{ordinal}:{canonical_suffix}"
+        else:
+            canonical_suffix = item.id.removeprefix("weight:")
+            names[item.id] = f"weight:tool:{ordinal}:{canonical_suffix}"
         evidence.append({**item.model_dump(mode="json"), "id": names[item.id]})
     serialized_page = page.model_dump(mode="json")
     snapshot: dict[str, object] = {
@@ -116,7 +119,9 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
     return provider_payload, snapshot
 
 
-def _result_output(result: ToolResult, ordinal: int) -> tuple[str, dict[str, object] | None]:
+def _result_output(
+    result: ToolResult, ordinal: int, expected_tool: str,
+) -> tuple[str, dict[str, object] | None]:
     if isinstance(result, ToolFailure):
         checked = ToolFailure.model_validate(result.model_dump(mode="python", warnings=False), strict=True)
         payload: dict[str, object] = {
@@ -126,6 +131,15 @@ def _result_output(result: ToolResult, ordinal: int) -> tuple[str, dict[str, obj
     if not isinstance(result, ToolSuccess):
         raise ToolLoopFailure("invalid_response")
     try:
+        expected_page: type[NutritionDaysPage] | type[WeightHistoryPage]
+        if expected_tool == "get_nutrition_days":
+            expected_page = NutritionDaysPage
+        elif expected_tool == "get_weight_history":
+            expected_page = WeightHistoryPage
+        else:
+            raise ValueError
+        if not isinstance(result.payload, expected_page):
+            raise ValueError
         payload, snapshot = _success_payload(result, ordinal)
         return _encoded(payload)[0], snapshot
     except (ValidationError, TypeError, ValueError, AttributeError, RecursionError):
@@ -140,6 +154,7 @@ def execute_subscription_tool_turns(
     authorize_send: AuthorizeSend,
     authorize_read: AuthorizeRead,
     execute_call: ExecuteCall,
+    data_domains: Collection[str] = ("nutrition",),
     deadline: float | None = None,
 ) -> tuple[GenerationResult, frozenset[str]]:
     """Run at most three native tool rounds; private state stays in memory.
@@ -161,7 +176,7 @@ def execute_subscription_tool_turns(
         if remaining_seconds <= 0:
             raise ToolLoopFailure("provider_deadline", fallback_safe=not advanced)
         return remaining_seconds
-    tools = tool_catalog()
+    tools = tool_catalog(data_domains)
     try:
         for turn_number in range(MAX_TOOL_ROUNDS + 1):
             authorize_send(tuple(pending_reads))
@@ -196,7 +211,7 @@ def execute_subscription_tool_turns(
                 result = execute_call(call)
                 if result.call_id != call.call_id:
                     raise ToolLoopFailure("invalid_response", fallback_safe=False)
-                content, snapshot = _result_output(result, call_ordinal)
+                content, snapshot = _result_output(result, call_ordinal, call.name)
                 size = len(content.encode("utf-8"))
                 total_output_bytes += size
                 if total_output_bytes > MAX_TOOL_OUTPUT_BYTES:

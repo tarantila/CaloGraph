@@ -9,10 +9,21 @@ from sqlalchemy.orm import Session
 import app.expert.tools as expert_tools
 from app.analytics.nutrition_analysis import AnalysisNutritionReadError
 from app.analytics.provider_selection import NutritionProviderNotReady, NutritionProviderUnavailable
-from app.expert.contracts import NutritionDaysPage, NutritionDaysQuery
+from app.analytics.scalar_selection import ScalarProviderNotReady, ScalarProviderUnavailable
+from app.analytics.weight_history import WeightHistory, read_weight_history
+from app.expert.contracts import (
+    NutritionDaysPage,
+    NutritionDaysQuery,
+    WeightHistoryPage,
+    WeightHistoryQuery,
+)
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
-from app.expert.service import NutritionExpertReader
+from app.expert.service import (
+    NutritionExpertReader,
+    WeightHistoryProviderUnavailable,
+    WeightHistoryReadInvalid,
+)
 from app.expert.tools import (
     MAX_TOOL_RESPONSE_BYTES,
     NutritionExpertToolExecutor,
@@ -42,6 +53,10 @@ def call(arguments: str, *, call_id: str = "call-1", name: str = "get_nutrition_
     return AIToolCall(call_id=call_id, name=name, arguments_json=arguments)
 
 
+def weight_call(arguments: str, *, call_id: str = "call-weight"):
+    return call(arguments, call_id=call_id, name="get_weight_history")
+
+
 def arguments(**overrides: object) -> str:
     values: dict[str, object] = {
         "start": (TODAY - timedelta(days=1)).isoformat(),
@@ -56,6 +71,13 @@ def test_catalog_is_derived_from_the_canonical_query_schema() -> None:
     assert len(catalog) == 1
     assert catalog[0].name == "get_nutrition_days"
     assert catalog[0].parameters == NutritionDaysQuery.model_json_schema()
+
+
+def test_catalog_advertises_only_enabled_domains() -> None:
+    assert tool_catalog(("weight",))[0].name == "get_weight_history"
+    assert tool_catalog(("nutrition", "weight")) == (
+        tool_catalog()[0], tool_catalog(("weight",))[0],
+    )
 
 
 def test_executor_returns_the_canonical_reader_page(db: Session, demo: User) -> None:
@@ -126,6 +148,150 @@ def test_populated_pages_preserve_canonical_values_evidence_and_cursor(db: Sessi
     assert second.payload == reader.get_nutrition_days(following)
     assert second.payload.next_after is None
     assert set(day.date for day in first.payload.days).isdisjoint(day.date for day in second.payload.days)
+
+
+def test_weight_tool_matches_canonical_reader_and_pages_sparse_days(db: Session, demo: User) -> None:
+    query = WeightHistoryQuery(start=TODAY - timedelta(days=35), end=TODAY, page_size=20)
+    expected = read_weight_history(db, user_id=demo.id, start=query.start, end=query.end)
+    executor = NutritionExpertToolExecutor(db, owner=demo)
+    first = executor.execute(weight_call(query.model_dump_json()))
+    assert isinstance(first, ToolSuccess) and isinstance(first.payload, WeightHistoryPage)
+    assert first.payload.selected_provider == expected.selected_provider
+    assert len(first.payload.days) == 20
+    expected_map = dict(expected.points)
+    expected_providers = dict(expected.providers)
+    for day in first.payload.days:
+        assert day.value_kg == expected_map.get(day.date)
+        assert day.provider_key == expected_providers.get(day.date)
+    assert all(
+        item.value_kg is None and item.provider_key is None
+        for item in first.payload.days if item.date not in expected_map
+    )
+    assert first.payload.next_after is not None
+    assert all(item.unit == "kg" and item.metric == "weight_kg" for item in first.payload.evidence)
+    following = query.model_copy(update={"after": first.payload.next_after})
+    second = executor.execute(weight_call(following.model_dump_json()))
+    assert isinstance(second, ToolSuccess) and isinstance(second.payload, WeightHistoryPage)
+    assert second.payload.next_after is None
+    assert first.payload.days[-1].date < second.payload.days[0].date
+
+
+def test_weight_reader_date_max_and_provider_without_points_are_preserved(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.expert.service.read_weight_history",
+        lambda *_args, **_kwargs: WeightHistory("apple_health", ()),
+    )
+    page = NutritionExpertReader(db, owner=user).get_weight_history(
+        WeightHistoryQuery(start=date.max, end=date.max, page_size=1),
+    )
+    assert page.start == page.end == date.max and page.next_after is None
+    assert page.selected_provider == "apple_health"
+    assert page.days[0].value_kg is None and page.days[0].provider_key is None
+    assert page.evidence == ()
+
+
+def test_weight_zero_and_precision_remain_present_canonical_evidence(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.expert.service.read_weight_history",
+        lambda *_args, **_kwargs: WeightHistory(
+            "apple_health", ((TODAY, Decimal("0.000")),), ((TODAY, "apple_health"),),
+        ),
+    )
+    page = NutritionExpertReader(db, owner=user).get_weight_history(
+        WeightHistoryQuery(start=TODAY, end=TODAY),
+    )
+    assert page.days[0].value_kg == Decimal("0.000")
+    assert page.days[0].provider_key == "apple_health"
+    assert page.evidence[0].value == Decimal("0.000")
+    assert json.loads(page.model_dump_json())["evidence"][0]["value"] == "0.000"
+
+
+def test_weight_without_selected_provider_is_a_static_unavailable_error(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.expert.service.read_weight_history",
+        lambda *_args, **_kwargs: WeightHistory(None, ()),
+    )
+    with pytest.raises(WeightHistoryProviderUnavailable):
+        NutritionExpertReader(db, owner=user).get_weight_history(
+            WeightHistoryQuery(start=TODAY, end=TODAY),
+        )
+
+
+def test_weight_tool_rechecks_weight_preference_and_never_accepts_account_injection(
+    db: Session, demo: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ExpertPreferencesService(db, owner=demo).put(ExpertPreferencesPut(
+        data_domains=("nutrition",), include_meal_names=False,
+    ))
+    monkeypatch.setattr(
+        expert_tools.NutritionExpertReader, "get_weight_history",
+        lambda *_args, **_kwargs: pytest.fail("weight-disabled read reached reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(weight_call(
+        json.dumps({"start": TODAY.isoformat(), "end": TODAY.isoformat()}),
+    ))
+    assert isinstance(result, ToolFailure) and result.error_code == "weight_disabled"
+    malformed = NutritionExpertToolExecutor(db, owner=demo).execute(weight_call(
+        json.dumps({"start": TODAY.isoformat(), "end": TODAY.isoformat(), "user_id": str(demo.id)}),
+    ))
+    assert isinstance(malformed, ToolFailure) and malformed.error_code == "invalid_arguments"
+
+
+@pytest.mark.parametrize("arguments_json", [
+    '{"start":"2026-11-12","end":"2026-11-11"}',
+    '{"start":"2025-11-12","end":"2026-11-12"}',
+    '{"start":"2026-11-11","end":"2026-11-12","page_size":32}',
+    '{"start":"2026-11-11","end":"2026-11-12","after":"2026-11-12"}',
+    '{"start":"2026-11-11","start":"2026-11-12","end":"2026-11-12"}',
+])
+def test_weight_query_bounds_and_duplicate_json_keys_are_rejected(
+    db: Session, demo: User, monkeypatch: pytest.MonkeyPatch, arguments_json: str,
+) -> None:
+    monkeypatch.setattr(
+        expert_tools.NutritionExpertReader, "get_weight_history",
+        lambda *_args, **_kwargs: pytest.fail("invalid weight query reached canonical reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=demo).execute(weight_call(arguments_json))
+    assert isinstance(result, ToolFailure) and result.error_code == "invalid_arguments"
+
+
+@pytest.mark.parametrize("administrator", [False, True])
+def test_weight_tool_is_owner_bound_even_for_administrators(
+    db: Session, demo: User, user: User, administrator: bool,
+) -> None:
+    user.is_admin = administrator
+    db.commit()
+    own = NutritionExpertToolExecutor(db, owner=demo).execute(weight_call(arguments(
+        start=(TODAY - timedelta(days=35)).isoformat(), end=TODAY.isoformat(),
+    )))
+    other = NutritionExpertToolExecutor(db, owner=user).execute(weight_call(arguments(
+        start=(TODAY - timedelta(days=35)).isoformat(), end=TODAY.isoformat(),
+    )))
+    assert isinstance(own, ToolSuccess)
+    assert isinstance(other, ToolFailure) and other.error_code == "provider_unavailable"
+
+
+@pytest.mark.parametrize("malformation", ["nonfinite", "date", "provider", "missing_provenance"])
+def test_weight_reader_fails_closed_on_malformed_canonical_rows(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, malformation: str,
+) -> None:
+    point_day = TODAY + timedelta(days=1) if malformation == "date" else TODAY
+    points = ((point_day, Decimal("NaN") if malformation == "nonfinite" else Decimal("70.125")),)
+    providers = () if malformation == "missing_provenance" else ((TODAY, "unknown" if malformation == "provider" else "apple_health"),)
+    monkeypatch.setattr(
+        "app.expert.service.read_weight_history",
+        lambda *_args, **_kwargs: WeightHistory("apple_health", points, providers),
+    )
+    with pytest.raises(WeightHistoryReadInvalid):
+        NutritionExpertReader(db, owner=user).get_weight_history(
+            WeightHistoryQuery(start=TODAY, end=TODAY),
+        )
 
 
 @pytest.mark.parametrize("administrator", [False, True])
@@ -298,6 +464,23 @@ def test_provider_failures_and_unexpected_errors_are_redacted(db: Session, demo:
     assert isinstance(result, ToolFailure)
     assert result.error_code == "internal_error"
     assert "synthetic-secret-provider-payload" not in repr(result)
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    (ScalarProviderUnavailable, "provider_unavailable"),
+    (ScalarProviderNotReady, "provider_not_ready"),
+])
+def test_weight_selection_failures_map_to_static_codes(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception], code: str,
+) -> None:
+    def fail(*args, **kwargs):
+        raise error("sensitive scalar source details")
+
+    monkeypatch.setattr("app.analytics.weight_history.resolve_scalar_provider", fail)
+    result = NutritionExpertToolExecutor(db, owner=user).execute(weight_call(arguments()))
+    assert isinstance(result, ToolFailure) and result.error_code == code
+    assert "sensitive scalar source details" not in result.model_dump_json()
 
 
 @pytest.mark.parametrize(("error", "code"), [
