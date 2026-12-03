@@ -20,6 +20,8 @@ from app.analytics.provider_selection import (
 from app.analytics.scalar_selection import ScalarProviderNotReady, ScalarProviderUnavailable
 from app.analytics.weight_history import WeightHistorySourceUnavailable
 from app.expert.contracts import (
+    MealEvidencePage,
+    MealEvidenceQuery,
     NutritionDaysPage,
     NutritionDaysQuery,
     WeightHistoryPage,
@@ -28,6 +30,8 @@ from app.expert.contracts import (
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.service import (
     ExpertAccessDenied,
+    MealEvidenceCursorInvalid,
+    MealEvidenceReadInvalid,
     NutritionExpertReader,
     WeightHistoryProviderUnavailable,
     WeightHistoryReadInvalid,
@@ -42,6 +46,7 @@ from app.services.user_operation_lock import (
 MAX_TOOL_RESPONSE_BYTES = 64 * 1024
 ToolErrorCode = Literal[
     "unknown_tool", "invalid_arguments", "account_inactive", "nutrition_disabled", "weight_disabled",
+    "meal_names_disabled",
     "provider_unavailable", "provider_not_ready", "busy", "response_too_large",
     "internal_error",
 ]
@@ -54,7 +59,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage | WeightHistoryPage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage | MealEvidencePage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -66,7 +71,9 @@ class ToolFailure(_ToolContract):
 ToolResult = ToolSuccess | ToolFailure
 
 
-def tool_catalog(data_domains: Collection[str] = ("nutrition",)) -> tuple[AIToolDefinition, ...]:
+def tool_catalog(
+    data_domains: Collection[str] = ("nutrition",), *, include_meal_names: bool = False,
+) -> tuple[AIToolDefinition, ...]:
     """Return only allowlisted tools enabled for this request's data domains."""
     tools: list[AIToolDefinition] = []
     if "nutrition" in data_domains:
@@ -78,6 +85,15 @@ def tool_catalog(data_domains: Collection[str] = ("nutrition",)) -> tuple[AITool
             ),
             parameters=NutritionDaysQuery.model_json_schema(),
         ))
+        if include_meal_names:
+            tools.append(AIToolDefinition(
+                name="get_meal_evidence",
+                description=(
+                    "Read one bounded page of safely named meals from the authenticated account's "
+                    "canonical winning provider for one account-local date. Continue with next_after."
+                ),
+                parameters=MealEvidenceQuery.model_json_schema(),
+            ))
     if "weight" in data_domains:
         tools.append(AIToolDefinition(
             name="get_weight_history",
@@ -110,9 +126,10 @@ def _failure(call_id: str, code: ToolErrorCode) -> ToolFailure:
 class NutritionExpertToolExecutor:
     """Execute a fixed, owner-bound read under the shared account lifecycle lock."""
 
-    def __init__(self, db: Session, *, owner: User) -> None:
+    def __init__(self, db: Session, *, owner: User, include_meal_names: bool = False) -> None:
         self._db = db
         self._owner_id: UUID = owner.id
+        self._include_meal_names = include_meal_names
 
     def execute(self, call: AIToolCall) -> ToolResult:
         try:
@@ -125,7 +142,7 @@ class NutritionExpertToolExecutor:
             return _failure("invalid", "invalid_arguments")
 
         call_id = validated_call.call_id
-        if validated_call.name not in {"get_nutrition_days", "get_weight_history"}:
+        if validated_call.name not in {"get_nutrition_days", "get_weight_history", "get_meal_evidence"}:
             return _failure(call_id, "unknown_tool")
 
         try:
@@ -136,9 +153,11 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query: NutritionDaysQuery | WeightHistoryQuery
+            query: NutritionDaysQuery | WeightHistoryQuery | MealEvidenceQuery
             if validated_call.name == "get_nutrition_days":
                 query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            elif validated_call.name == "get_meal_evidence":
+                query = MealEvidenceQuery.model_validate_json(validated_call.arguments_json, strict=True)
             else:
                 query = WeightHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
         except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError):
@@ -146,7 +165,7 @@ class NutritionExpertToolExecutor:
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
-                page: NutritionDaysPage | WeightHistoryPage
+                page: NutritionDaysPage | WeightHistoryPage | MealEvidencePage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
@@ -157,13 +176,22 @@ class NutritionExpertToolExecutor:
                     page = NutritionExpertReader(
                         self._db, owner=current_owner,
                     ).get_nutrition_days(query)
-                else:
+                elif validated_call.name == "get_weight_history":
                     if "weight" not in preferences.data_domains:
                         return _failure(call_id, "weight_disabled")
                     assert isinstance(query, WeightHistoryQuery)
                     page = NutritionExpertReader(
                         self._db, owner=current_owner,
                     ).get_weight_history(query)
+                else:
+                    if "nutrition" not in preferences.data_domains:
+                        return _failure(call_id, "nutrition_disabled")
+                    if not self._include_meal_names or not preferences.include_meal_names:
+                        return _failure(call_id, "meal_names_disabled")
+                    assert isinstance(query, MealEvidenceQuery)
+                    page = NutritionExpertReader(
+                        self._db, owner=current_owner,
+                    ).get_meal_evidence(query)
         except (InactiveUserOperation, ExpertAccessDenied):
             return _failure(call_id, "account_inactive")
         except UserOperationBusy:
@@ -177,6 +205,10 @@ class NutritionExpertToolExecutor:
         except NutritionProviderNotReady:
             return _failure(call_id, "provider_not_ready")
         except AnalysisNutritionReadError:
+            return _failure(call_id, "provider_not_ready")
+        except MealEvidenceCursorInvalid:
+            return _failure(call_id, "invalid_arguments")
+        except MealEvidenceReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except ConnectionProblem as exc:
             if exc.code == "account-inactive":

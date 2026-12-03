@@ -62,6 +62,7 @@ from app.expert.chat_contracts import (
 )
 from app.expert.context import ContextBuilder
 from app.expert.context_encoding import encode_context
+from app.expert.contracts import MealEvidencePage
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.subscription_tools import ToolLoopFailure, execute_subscription_tool_turns
 from app.expert.tools import NutritionExpertToolExecutor, ToolResult
@@ -252,8 +253,18 @@ def _authorize_plan_tool_send(
             raise GenerationFailure("authorization_changed")
         dates: list[date] = []
         for read in reads:
+            if "meals" in read and (
+                "nutrition" not in preferences.data_domains or not preferences.include_meal_names
+            ):
+                raise GenerationFailure("authorization_changed")
             try:
-                dates.extend((date.fromisoformat(str(read["start"])), date.fromisoformat(str(read["end"]))))
+                if "meals" in read:
+                    meal_page = MealEvidencePage.model_validate_json(
+                        json.dumps(read, allow_nan=False), strict=True,
+                    )
+                    dates.extend((meal_page.date, meal_page.date))
+                else:
+                    dates.extend((date.fromisoformat(str(read["start"])), date.fromisoformat(str(read["end"]))))
             except (KeyError, ValueError, TypeError):
                 raise GenerationFailure("invalid_response") from None
         start = min(dates) if dates else run.coverage_start
@@ -1167,6 +1178,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 domain for domain in ("nutrition", "weight")
                 if domain in setup.preferences.data_domains
             )
+            native_meal_names_enabled = (
+                "nutrition" in native_tool_domains and setup.preferences.include_meal_names
+            )
             native_tools_enabled = target.provider_kind == ProviderKind.CHATGPT_PLAN and bool(native_tool_domains)
             base_instruction = (
                 SYSTEM_PROMPT + (
@@ -1186,7 +1200,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 evidence_schema = subscription_schema["$defs"]["AnswerFinding"]["properties"]["evidence_ids"]
                 evidence_schema["description"] = (
                     "Use only IDs supplied in CALOGRAPH_CONTEXT, returned in an actual "
-                    "get_nutrition_days or get_weight_history result, or in a CALOGRAPH_ATTACHMENT label. "
+                    "server-provided canonical nutrition/weight tool result, or in a CALOGRAPH_ATTACHMENT label. "
                     "Cite uploaded files as attachment:<id>. Never invent IDs."
                 )
             request = GenerationRequest(
@@ -1269,7 +1283,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     tool_owner = tool_db.get(User, owner_id, populate_existing=True)
                     if tool_owner is None or not tool_owner.is_active:
                         raise GenerationFailure("authorization_changed")
-                    return NutritionExpertToolExecutor(tool_db, owner=tool_owner).execute(call)
+                    return NutritionExpertToolExecutor(
+                        tool_db, owner=tool_owner, include_meal_names=native_meal_names_enabled,
+                    ).execute(call)
 
             try:
                 assert native_request is not None
@@ -1278,6 +1294,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     timeout_seconds=timeout_seconds, authorize_send=authorize_send,
                     authorize_read=authorize_read, execute_call=execute_call,
                     deadline=deadline, data_domains=native_tool_domains,
+                    include_meal_names=native_meal_names_enabled,
                 )
             except ToolLoopFailure as exc:
                 raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe) from None

@@ -21,7 +21,7 @@ from app.ai.contracts import (
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
-from app.expert.contracts import NutritionDaysPage, WeightHistoryPage
+from app.expert.contracts import MealEvidencePage, NutritionDaysPage, WeightHistoryPage
 from app.expert.tools import ToolFailure, ToolResult, ToolSuccess, tool_catalog
 
 MAX_TOOL_ROUNDS = 3
@@ -92,25 +92,33 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
     checked = ToolSuccess.model_validate(result.model_dump(mode="python", warnings=False), strict=True)
     if checked.status != "success":
         raise ValueError
-    page_type = NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage) else WeightHistoryPage
+    page_type: type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage] = (
+        NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
+        else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
+        else MealEvidencePage
+    )
     page = page_type.model_validate(checked.payload.model_dump(mode="python", warnings=False), strict=True)
     names: dict[str, str] = {}
     evidence: list[dict[str, object]] = []
-    for item in page.evidence:
-        if item.id in names:
-            raise ValueError
-        if isinstance(page, NutritionDaysPage):
-            canonical_suffix = item.id.removeprefix("nutrition:")
-            names[item.id] = f"nutrition:tool:{ordinal}:{canonical_suffix}"
-        else:
-            canonical_suffix = item.id.removeprefix("weight:")
-            names[item.id] = f"weight:tool:{ordinal}:{canonical_suffix}"
-        evidence.append({**item.model_dump(mode="json"), "id": names[item.id]})
+    if isinstance(page, MealEvidencePage):
+        for meal_item in page.meals:
+            if meal_item.id in names or not meal_item.id.startswith("nutrition:meal:"):
+                raise ValueError
+            names[meal_item.id] = f"nutrition:tool:{ordinal}:meal:{meal_item.id.removeprefix('nutrition:meal:')}"
+            evidence.append({**meal_item.model_dump(mode="json"), "id": names[meal_item.id]})
+    else:
+        for metric_item in page.evidence:
+            if metric_item.id in names:
+                raise ValueError
+            prefix = "nutrition:" if isinstance(page, NutritionDaysPage) else "weight:"
+            names[metric_item.id] = f"{prefix}tool:{ordinal}:{metric_item.id.removeprefix(prefix)}"
+            evidence.append({**metric_item.model_dump(mode="json"), "id": names[metric_item.id]})
     serialized_page = page.model_dump(mode="json")
-    snapshot: dict[str, object] = {
-        **serialized_page,
-        "evidence": evidence,
-    }
+    snapshot: dict[str, object] = {**serialized_page}
+    if isinstance(page, MealEvidencePage):
+        snapshot["meals"] = evidence
+    else:
+        snapshot["evidence"] = evidence
     provider_payload: dict[str, object] = {
         "status": "success",
         "call_id": checked.call_id,
@@ -131,9 +139,11 @@ def _result_output(
     if not isinstance(result, ToolSuccess):
         raise ToolLoopFailure("invalid_response")
     try:
-        expected_page: type[NutritionDaysPage] | type[WeightHistoryPage]
+        expected_page: type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
         if expected_tool == "get_nutrition_days":
             expected_page = NutritionDaysPage
+        elif expected_tool == "get_meal_evidence":
+            expected_page = MealEvidencePage
         elif expected_tool == "get_weight_history":
             expected_page = WeightHistoryPage
         else:
@@ -155,6 +165,7 @@ def execute_subscription_tool_turns(
     authorize_read: AuthorizeRead,
     execute_call: ExecuteCall,
     data_domains: Collection[str] = ("nutrition",),
+    include_meal_names: bool = False,
     deadline: float | None = None,
 ) -> tuple[GenerationResult, frozenset[str]]:
     """Run at most three native tool rounds; private state stays in memory.
@@ -176,7 +187,7 @@ def execute_subscription_tool_turns(
         if remaining_seconds <= 0:
             raise ToolLoopFailure("provider_deadline", fallback_safe=not advanced)
         return remaining_seconds
-    tools = tool_catalog(data_domains)
+    tools = tool_catalog(data_domains, include_meal_names=include_meal_names)
     try:
         for turn_number in range(MAX_TOOL_ROUNDS + 1):
             authorize_send(tuple(pending_reads))
@@ -223,7 +234,7 @@ def execute_subscription_tool_turns(
                     if existing_size + snapshot_size > MAX_STORED_TOOL_READ_BYTES:
                         raise ToolLoopFailure("tool_output_too_large", fallback_safe=False)
                     pending_reads.append(snapshot)
-                    snapshot_evidence = snapshot.get("evidence")
+                    snapshot_evidence = snapshot.get("meals", snapshot.get("evidence"))
                     if isinstance(snapshot_evidence, list):
                         for evidence in snapshot_evidence:
                             if isinstance(evidence, dict) and isinstance(evidence.get("id"), str):
