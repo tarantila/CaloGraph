@@ -21,7 +21,12 @@ from app.ai.contracts import (
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
-from app.expert.contracts import MealEvidencePage, NutritionDaysPage, WeightHistoryPage
+from app.expert.contracts import (
+    MealEvidencePage,
+    NutrientCoveragePage,
+    NutritionDaysPage,
+    WeightHistoryPage,
+)
 from app.expert.tools import ToolFailure, ToolResult, ToolSuccess, tool_catalog
 
 MAX_TOOL_ROUNDS = 3
@@ -92,10 +97,14 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
     checked = ToolSuccess.model_validate(result.model_dump(mode="python", warnings=False), strict=True)
     if checked.status != "success":
         raise ValueError
-    page_type: type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage] = (
+    page_type: (
+        type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
+        | type[NutrientCoveragePage]
+    ) = (
         NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
         else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
-        else MealEvidencePage
+        else MealEvidencePage if isinstance(checked.payload, MealEvidencePage)
+        else NutrientCoveragePage
     )
     page = page_type.model_validate(checked.payload.model_dump(mode="python", warnings=False), strict=True)
     names: dict[str, str] = {}
@@ -110,7 +119,9 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
         for metric_item in page.evidence:
             if metric_item.id in names:
                 raise ValueError
-            prefix = "nutrition:" if isinstance(page, NutritionDaysPage) else "weight:"
+            prefix = "weight:" if isinstance(page, WeightHistoryPage) else "nutrition:"
+            if not metric_item.id.startswith(prefix):
+                raise ValueError
             names[metric_item.id] = f"{prefix}tool:{ordinal}:{metric_item.id.removeprefix(prefix)}"
             evidence.append({**metric_item.model_dump(mode="json"), "id": names[metric_item.id]})
     serialized_page = page.model_dump(mode="json")
@@ -139,13 +150,18 @@ def _result_output(
     if not isinstance(result, ToolSuccess):
         raise ToolLoopFailure("invalid_response")
     try:
-        expected_page: type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
+        expected_page: (
+            type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
+            | type[NutrientCoveragePage]
+        )
         if expected_tool == "get_nutrition_days":
             expected_page = NutritionDaysPage
         elif expected_tool == "get_meal_evidence":
             expected_page = MealEvidencePage
         elif expected_tool == "get_weight_history":
             expected_page = WeightHistoryPage
+        elif expected_tool == "get_nutrient_coverage":
+            expected_page = NutrientCoveragePage
         else:
             raise ValueError
         if not isinstance(result.payload, expected_page):
