@@ -22,6 +22,8 @@ from app.analytics.weight_history import WeightHistorySourceUnavailable
 from app.expert.contracts import (
     MealEvidencePage,
     MealEvidenceQuery,
+    NutrientCoveragePage,
+    NutrientCoverageQuery,
     NutritionDaysPage,
     NutritionDaysQuery,
     WeightHistoryPage,
@@ -32,6 +34,7 @@ from app.expert.service import (
     ExpertAccessDenied,
     MealEvidenceCursorInvalid,
     MealEvidenceReadInvalid,
+    NutrientCoverageReadInvalid,
     NutritionExpertReader,
     WeightHistoryProviderUnavailable,
     WeightHistoryReadInvalid,
@@ -59,7 +62,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage | WeightHistoryPage | MealEvidencePage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage | MealEvidencePage | NutrientCoveragePage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -84,6 +87,15 @@ def tool_catalog(
                 "Dates are inclusive and account-local; continue with next_after."
             ),
             parameters=NutritionDaysQuery.model_json_schema(),
+        ))
+        tools.append(AIToolDefinition(
+            name="get_nutrient_coverage",
+            description=(
+                "Read recorded-value coverage for one canonical micronutrient over an inclusive "
+                "account-local date range of at most 365 days. Coverage reports data presence only; "
+                "it does not assess adequacy, deficiency, or supplement need."
+            ),
+            parameters=NutrientCoverageQuery.model_json_schema(),
         ))
         if include_meal_names:
             tools.append(AIToolDefinition(
@@ -142,7 +154,9 @@ class NutritionExpertToolExecutor:
             return _failure("invalid", "invalid_arguments")
 
         call_id = validated_call.call_id
-        if validated_call.name not in {"get_nutrition_days", "get_weight_history", "get_meal_evidence"}:
+        if validated_call.name not in {
+            "get_nutrition_days", "get_weight_history", "get_meal_evidence", "get_nutrient_coverage",
+        }:
             return _failure(call_id, "unknown_tool")
 
         try:
@@ -153,11 +167,13 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query: NutritionDaysQuery | WeightHistoryQuery | MealEvidenceQuery
+            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | MealEvidenceQuery
             if validated_call.name == "get_nutrition_days":
                 query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_meal_evidence":
                 query = MealEvidenceQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            elif validated_call.name == "get_nutrient_coverage":
+                query = NutrientCoverageQuery.model_validate_json(validated_call.arguments_json, strict=True)
             else:
                 query = WeightHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
         except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError):
@@ -165,7 +181,7 @@ class NutritionExpertToolExecutor:
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
-                page: NutritionDaysPage | WeightHistoryPage | MealEvidencePage
+                page: NutritionDaysPage | WeightHistoryPage | MealEvidencePage | NutrientCoveragePage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
@@ -183,6 +199,13 @@ class NutritionExpertToolExecutor:
                     page = NutritionExpertReader(
                         self._db, owner=current_owner,
                     ).get_weight_history(query)
+                elif validated_call.name == "get_nutrient_coverage":
+                    if "nutrition" not in preferences.data_domains:
+                        return _failure(call_id, "nutrition_disabled")
+                    assert isinstance(query, NutrientCoverageQuery)
+                    page = NutritionExpertReader(
+                        self._db, owner=current_owner,
+                    ).get_nutrient_coverage(query)
                 else:
                     if "nutrition" not in preferences.data_domains:
                         return _failure(call_id, "nutrition_disabled")
@@ -209,6 +232,8 @@ class NutritionExpertToolExecutor:
         except MealEvidenceCursorInvalid:
             return _failure(call_id, "invalid_arguments")
         except MealEvidenceReadInvalid:
+            return _failure(call_id, "provider_not_ready")
+        except NutrientCoverageReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except ConnectionProblem as exc:
             if exc.code == "account-inactive":

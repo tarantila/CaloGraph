@@ -26,6 +26,17 @@ including when that source has no points in the requested interval. A missing
 selection is a static unavailable result. Pagination is live and does not
 guarantee one snapshot across requests.
 
+`get_nutrient_coverage(NutrientCoverageQuery)` reads one catalogued
+micronutrient over 1–365 inclusive account-local dates. It reuses the canonical
+micronutrient reader's per-day whole-provider winners to count nutrition days
+and nutrient-bearing days in the same read. Its single aggregate record reports
+the total, mean across recorded nutrient days, coverage against nutrition days,
+and the contributing providers. Missing values remain absent; an explicit zero
+counts as recorded. Coverage describes recorded-value presence only and cannot
+establish diary completeness, nutrient adequacy, deficiency, or supplement need.
+The tool is available whenever the nutrition domain is enabled, independently
+of meal-name permission, and returns no daily series.
+
 The service composes the existing canonical source selection and nutrition
 reader. One provider owns each whole nutrition day. Missing secondary values
 remain null; a lower-priority provider cannot fill them. Explicit zero remains
@@ -50,8 +61,8 @@ when the captured run preferences include both nutrition and meal names; the
 executor rechecks both under the account-operation lock before reading.
 
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-allowlisted `get_nutrition_days`, `get_meal_evidence`, and
-`get_weight_history` reads. Its provider-neutral call/result
+allowlisted `get_nutrition_days`, `get_meal_evidence`,
+`get_nutrient_coverage`, and `get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor

@@ -12,6 +12,10 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.analytics.nutrition_analysis import AnalysisNutritionReadError, read_analysis_nutrition
+from app.analytics.nutrition_micronutrients import (
+    AnalysisMicronutrientReadError,
+    read_analysis_micronutrients,
+)
 from app.analytics.provider_selection import (
     NutritionProviderUnavailable,
     resolve_nutrition_provider,
@@ -22,6 +26,10 @@ from app.expert.contracts import (
     MealEvidenceEntry,
     MealEvidencePage,
     MealEvidenceQuery,
+    NutrientCoverageContributor,
+    NutrientCoverageEvidence,
+    NutrientCoveragePage,
+    NutrientCoverageQuery,
     NutritionDay,
     NutritionDaysPage,
     NutritionDaysQuery,
@@ -32,6 +40,7 @@ from app.expert.contracts import (
     WeightHistoryPage,
     WeightHistoryQuery,
 )
+from app.micronutrients import MICRONUTRIENT_BY_METRIC
 from app.models import User
 from app.weight import WEIGHT_PROVIDER_SOURCE_TYPE_GROUPS
 
@@ -50,6 +59,10 @@ class WeightHistoryReadInvalid(RuntimeError):
 
 class MealEvidenceReadInvalid(RuntimeError):
     """The canonical reader returned malformed meal evidence or provenance."""
+
+
+class NutrientCoverageReadInvalid(RuntimeError):
+    """The canonical micronutrient reader returned malformed evidence."""
 
 
 class MealEvidenceCursorInvalid(ValueError):
@@ -174,6 +187,105 @@ class NutritionExpertReader:
         return MealEvidencePage(
             date=query.date, timezone=self._owner.timezone,
             provider_key=day.provider_key, meals=meals, next_after=next_after,
+        )
+
+    def get_nutrient_coverage(self, query: NutrientCoverageQuery) -> NutrientCoveragePage:
+        if not self._owner.is_active:
+            raise ExpertAccessDenied("account is inactive")
+        selection = resolve_nutrition_provider(
+            self._db, user_id=self._owner.id, include_analysis_demo=True,
+        )
+        if selection is None:
+            raise NutritionProviderUnavailable("no readable nutrition provider")
+        try:
+            canonical = read_analysis_micronutrients(
+                self._db, user_id=self._owner.id, selection=selection,
+                start=query.start, end=query.end, metric_key=query.metric_key,
+            )
+        except AnalysisMicronutrientReadError as exc:
+            raise NutrientCoverageReadInvalid("canonical micronutrient read is invalid") from exc
+
+        definition = MICRONUTRIENT_BY_METRIC[query.metric_key]
+        calendar_days = (query.end - query.start).days + 1
+        if (
+            canonical.start_date != query.start or canonical.end_date != query.end
+            or canonical.period_days != calendar_days
+            or canonical.selected_provider.provider_key != selection.provider_key
+            or len(canonical.metrics) != 1 or len(canonical.series) != calendar_days
+        ):
+            raise NutrientCoverageReadInvalid("canonical micronutrient period is invalid")
+        metric = canonical.metrics[0]
+        if (
+            metric.metric_key != query.metric_key or metric.unit != definition.unit
+            or metric.label != definition.label
+        ):
+            raise NutrientCoverageReadInvalid("canonical micronutrient metric is invalid")
+
+        allowed_providers = {provider_key for provider_key, _ in (
+            selection.provider_sources or ((selection.provider_key, selection.source_instance_id),)
+        )}
+        expected_dates = tuple(query.start + timedelta(days=offset) for offset in range(calendar_days))
+        total = Decimal(0)
+        days_with_data = 0
+        nutrition_days_with_data = 0
+        contributor_days: dict[str, int] = {}
+        for day, expected_date in zip(canonical.series, expected_dates, strict=True):
+            if (
+                type(day.date) is not date or day.date != expected_date
+                or (day.provider_key is not None and (
+                    type(day.provider_key) is not str or day.provider_key not in allowed_providers
+                ))
+                or (day.provider_key is None and day.value is not None)
+                or (day.value is not None and (not isinstance(day.value, Decimal) or not day.value.is_finite()))
+            ):
+                raise NutrientCoverageReadInvalid("canonical micronutrient series is invalid")
+            if day.provider_key is not None:
+                nutrition_days_with_data += 1
+            if day.value is not None:
+                days_with_data += 1
+                total += day.value
+                assert day.provider_key is not None
+                contributor_days[day.provider_key] = contributor_days.get(day.provider_key, 0) + 1
+
+        canonical_contributors = [
+            (item.provider_key, item.days_with_data) for item in metric.contributors
+        ]
+        if (
+            type(metric.days_with_data) is not int
+            or metric.days_with_data != days_with_data
+            or metric.total != (total if days_with_data else None)
+            or (metric.total is not None and (
+                not isinstance(metric.total, Decimal) or not metric.total.is_finite()
+            ))
+            or len(canonical_contributors) != len(contributor_days)
+            or dict(canonical_contributors) != contributor_days
+            or any(
+                type(provider) is not str or provider not in allowed_providers
+                or type(count) is not int or count < 1
+                for provider, count in canonical_contributors
+            )
+        ):
+            raise NutrientCoverageReadInvalid("canonical micronutrient aggregate is invalid")
+
+        evidence = NutrientCoverageEvidence(
+            id=f"nutrition:nutrient:{query.start.isoformat()}:{query.end.isoformat()}:{query.metric_key}",
+            metric=query.metric_key, label=definition.label, unit=definition.unit,
+            total=total if days_with_data else None,
+            days_with_data=days_with_data,
+            nutrition_days_with_data=nutrition_days_with_data,
+            calendar_days=calendar_days,
+            coverage_percent=(
+                Decimal(days_with_data) * Decimal(100) / Decimal(nutrition_days_with_data)
+                if nutrition_days_with_data else None
+            ),
+            mean_recorded=total / Decimal(days_with_data) if days_with_data else None,
+            contributors=tuple(
+                NutrientCoverageContributor(provider_key=provider, days_with_data=count)
+                for provider, count in sorted(contributor_days.items())
+            ),
+        )
+        return NutrientCoveragePage(
+            start=query.start, end=query.end, timezone=self._owner.timezone, evidence=(evidence,),
         )
 
     def get_weight_history(self, query: WeightHistoryQuery) -> WeightHistoryPage:

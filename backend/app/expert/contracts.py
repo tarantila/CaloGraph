@@ -5,7 +5,9 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.micronutrients import MICRONUTRIENTS
 
 MAX_NUTRITION_RANGE_DAYS = 365
 MAX_NUTRITION_PAGE_DAYS = 31
@@ -42,6 +44,76 @@ class NutritionDaysQuery(ExpertContract):
             raise ValueError("nutrition date range must contain 1 to 365 days")
         if self.after is not None and not self.start <= self.after < self.end:
             raise ValueError("cursor must lie inside the range and precede its end")
+        return self
+
+
+MICRONUTRIENT_METRICS = tuple(item.metric_type for item in MICRONUTRIENTS)
+
+
+class NutrientCoverageQuery(ExpertContract):
+    """One catalogued nutrient over a bounded account-local calendar range."""
+
+    start: date = Field(description="Inclusive first account-local calendar date.")
+    end: date = Field(description="Inclusive last date; at most 365 calendar days.")
+    metric_key: str = Field(
+        description="One canonical micronutrient metric key.",
+        json_schema_extra={"enum": list(MICRONUTRIENT_METRICS)},
+    )
+
+    @field_validator("metric_key")
+    @classmethod
+    def catalogued_metric(cls, value: str) -> str:
+        if value not in MICRONUTRIENT_METRICS:
+            raise ValueError("metric_key must name a supported micronutrient")
+        return value
+
+    @model_validator(mode="after")
+    def bounded_range(self) -> NutrientCoverageQuery:
+        if self.start > self.end or (self.end - self.start).days >= MAX_NUTRITION_RANGE_DAYS:
+            raise ValueError("nutrient date range must contain 1 to 365 days")
+        return self
+
+
+class NutrientCoverageContributor(ExpertContract):
+    provider_key: str
+    days_with_data: int = Field(ge=1)
+
+
+class NutrientCoverageEvidence(ExpertContract):
+    """Recorded-value coverage; it does not assess nutrient adequacy."""
+
+    id: str = Field(max_length=100, description="Reference scoped to this read.")
+    metric: str = Field(min_length=1, max_length=64)
+    label: str | None = Field(default=None, max_length=128)
+    unit: Literal["mg", "ug"]
+    total: Measurement | None = Field(repr=False)
+    days_with_data: int = Field(ge=0)
+    nutrition_days_with_data: int = Field(ge=0)
+    calendar_days: int = Field(ge=1)
+    coverage_percent: Measurement | None = Field(repr=False)
+    mean_recorded: Measurement | None = Field(repr=False)
+    contributors: tuple[NutrientCoverageContributor, ...]
+
+
+class NutrientCoveragePage(ExpertContract):
+    start: date
+    end: date
+    timezone: str
+    evidence: tuple[NutrientCoverageEvidence, ...] = Field(min_length=1, max_length=1, repr=False)
+
+    @model_validator(mode="after")
+    def bounded_evidence_period(self) -> NutrientCoveragePage:
+        calendar_days = (self.end - self.start).days + 1
+        record = self.evidence[0]
+        if (
+            calendar_days < 1 or calendar_days > MAX_NUTRITION_RANGE_DAYS
+            or record.calendar_days != calendar_days
+            or record.metric not in MICRONUTRIENT_METRICS
+            or record.id != (
+                f"nutrition:nutrient:{self.start.isoformat()}:{self.end.isoformat()}:{record.metric}"
+            )
+        ):
+            raise ValueError("nutrient coverage evidence does not match its bounded period")
         return self
 
 
