@@ -10,8 +10,17 @@ from sqlalchemy.orm import Session
 from app.analytics.scalar_selection import ScalarProviderSelection
 from app.analytics.weight_history import read_weight_history
 from app.expert.context import ContextBuilder
+from app.expert.contracts import ActivityHistoryQuery
 from app.expert.preferences_contracts import ExpertPreferencesView
-from app.models import GoogleHealthConnection, HealthSample, ImportBatch, User, YazioConnection
+from app.expert.service import NutritionExpertReader
+from app.models import (
+    GoogleHealthConnection,
+    HealthSample,
+    ImportBatch,
+    User,
+    WithingsConnection,
+    YazioConnection,
+)
 
 
 def sample(db, owner, day, source_type, source_identifier, metric, value, *, hour=12):
@@ -103,3 +112,43 @@ def test_activity_context_binds_values_to_the_same_current_source_as_bounds(db: 
     assert window.total == Decimal("300") and window.measurement_count == 1
     assert [(item.provider_key, item.days_with_data) for item in window.providers] == [(provider, 1)]
     assert any("currently selected canonical provider" in item for item in context.limitations)
+
+
+@pytest.mark.parametrize("provider,source_type", [
+    ("google_health", "google_health_activity_v4"), ("yazio", "yazio_export_v1"),
+    ("withings", "withings_activity_v2"),
+])
+def test_activity_reader_returns_only_current_selected_source_instance(
+    db: Session, user: User, monkeypatch, provider, source_type,
+):
+    today = datetime.now(UTC).date()
+    if provider == "google_health":
+        connection = GoogleHealthConnection(user_id=user.id, state="active")
+        db.add(connection)
+        db.flush()
+        source_identifier = str(connection.id)
+    elif provider == "yazio":
+        connection = YazioConnection(
+            user_id=user.id, source_identifier="current-synthetic-source",
+            encrypted_email=b"synthetic", encrypted_password=b"synthetic",
+        )
+        db.add(connection)
+        db.flush()
+        source_identifier = connection.source_identifier
+    else:
+        connection = WithingsConnection(user_id=user.id, state="active")
+        db.add(connection)
+        db.flush()
+        source_identifier = str(connection.id)
+    selected = ScalarProviderSelection("activity_energy", provider, source_type, ((provider, source_type),))
+    monkeypatch.setattr("app.expert.service.resolve_scalar_provider", lambda *a, **k: selected)
+    monkeypatch.setattr("app.analytics.verification.resolve_scalar_provider", lambda *a, **k: selected)
+    sample(db, user, today, source_type, "retired-synthetic-source", "active_energy_kcal", "100", hour=1)
+    sample(db, user, today, source_type, source_identifier, "active_energy_kcal", "300")
+    page = NutritionExpertReader(db, owner=user).get_activity_history(
+        ActivityHistoryQuery(start=today, end=today),
+    )
+    assert page.selected_provider == provider
+    assert page.days[0].active_energy_kcal == Decimal("300")
+    assert page.days[0].provider_key == provider
+    assert page.evidence[0].value == Decimal("300")

@@ -2,6 +2,7 @@ import json
 import warnings
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.orm import Session
@@ -12,6 +13,8 @@ from app.analytics.provider_selection import NutritionProviderNotReady, Nutritio
 from app.analytics.scalar_selection import ScalarProviderNotReady, ScalarProviderUnavailable
 from app.analytics.weight_history import WeightHistory, read_weight_history
 from app.expert.contracts import (
+    ActivityHistoryPage,
+    ActivityHistoryQuery,
     NutritionDaysPage,
     NutritionDaysQuery,
     WeightHistoryPage,
@@ -20,6 +23,7 @@ from app.expert.contracts import (
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.service import (
+    ActivityHistoryReadInvalid,
     NutritionExpertReader,
     WeightHistoryProviderUnavailable,
     WeightHistoryReadInvalid,
@@ -32,6 +36,7 @@ from app.expert.tools import (
     tool_catalog,
 )
 from app.models import User
+from app.schemas import VerificationActivityProviderRecord
 from app.services.analysis_demo import seed_analysis_demo
 from app.services.user_operation_lock import exclusive_user_lifecycle_operation
 
@@ -57,6 +62,10 @@ def weight_call(arguments: str, *, call_id: str = "call-weight"):
     return call(arguments, call_id=call_id, name="get_weight_history")
 
 
+def activity_call(arguments: str, *, call_id: str = "call-activity"):
+    return call(arguments, call_id=call_id, name="get_activity_history")
+
+
 def arguments(**overrides: object) -> str:
     values: dict[str, object] = {
         "start": (TODAY - timedelta(days=1)).isoformat(),
@@ -79,6 +88,11 @@ def test_catalog_advertises_only_enabled_domains() -> None:
     assert tool_catalog(("nutrition", "weight")) == (
         tool_catalog()[0], tool_catalog()[1], tool_catalog(("weight",))[0],
     )
+    assert tool_catalog(("activity",))[0].name == "get_activity_history"
+    assert tool_catalog(("activity", "weight"))[0].name == "get_weight_history"
+    assert {item.name for item in tool_catalog(("activity", "weight"))} == {
+        "get_activity_history", "get_weight_history",
+    }
 
 
 def test_executor_returns_the_canonical_reader_page(db: Session, demo: User) -> None:
@@ -175,6 +189,153 @@ def test_weight_tool_matches_canonical_reader_and_pages_sparse_days(db: Session,
     assert isinstance(second, ToolSuccess) and isinstance(second.payload, WeightHistoryPage)
     assert second.payload.next_after is None
     assert first.payload.days[-1].date < second.payload.days[0].date
+
+
+def test_activity_reader_pins_selection_pages_calendar_days_and_preserves_zero(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selection = SimpleNamespace(provider_key="apple_health", source_type="health_auto_export_v2")
+    monkeypatch.setattr("app.expert.service.resolve_scalar_provider", lambda *_args, **_kwargs: selection)
+    monkeypatch.setattr(
+        "app.expert.service.activity_candidate_filters",
+        lambda *_args, **_kwargs: ([], None),
+    )
+    read_calls = []
+
+    def canonical_read(_db, *, user_id, start, end, view, canonical_source_identifier):
+        read_calls.append((user_id, start, end, view, canonical_source_identifier))
+        rows = []
+        for offset in range((end - start).days + 1):
+            day = start + timedelta(days=offset)
+            record = (
+                VerificationActivityProviderRecord(
+                    provider_key="apple_health", status="available",
+                    active_energy_kcal=Decimal("0.000"), record_count=1,
+                    source_types=["health_auto_export_v2"],
+                )
+                if day == start else VerificationActivityProviderRecord(
+                    provider_key="apple_health", status="no_data",
+                    active_energy_kcal=None, record_count=0, source_types=[],
+                )
+            )
+            rows.append(SimpleNamespace(date=day, canonical=record, providers=[]))
+        return SimpleNamespace(start_date=start, end_date=end, view=view, days=rows)
+
+    monkeypatch.setattr("app.expert.service.read_activity_verification", canonical_read)
+    query = ActivityHistoryQuery(start=TODAY, end=TODAY + timedelta(days=34), page_size=20)
+    first = NutritionExpertReader(db, owner=user).get_activity_history(query)
+    assert isinstance(first, ActivityHistoryPage)
+    assert len(first.days) == 20 and first.days[0].active_energy_kcal == Decimal("0.000")
+    assert first.days[0].provider_key == "apple_health"
+    assert all(day.active_energy_kcal is None and day.provider_key is None for day in first.days[1:])
+    assert len(first.evidence) == 1 and first.evidence[0].value == Decimal("0.000")
+    assert json.loads(first.model_dump_json())["evidence"][0]["value"] == "0.000"
+    assert first.next_after == TODAY + timedelta(days=19)
+    second = NutritionExpertReader(db, owner=user).get_activity_history(
+        query.model_copy(update={"after": first.next_after}),
+    )
+    assert len(second.days) == 15 and second.next_after is None
+    assert read_calls == [
+        (user.id, TODAY, TODAY + timedelta(days=19), "canonical", None),
+        (user.id, TODAY + timedelta(days=20), TODAY + timedelta(days=34), "canonical", None),
+    ]
+
+
+def test_activity_reader_date_max_and_provider_selection_are_safe(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selection = SimpleNamespace(provider_key="yazio", source_type="yazio_export_v1")
+    monkeypatch.setattr("app.expert.service.resolve_scalar_provider", lambda *_args, **_kwargs: selection)
+    bound = []
+    monkeypatch.setattr(
+        "app.expert.service.activity_candidate_filters",
+        lambda *_args, **_kwargs: ([], "current-yazio-instance"),
+    )
+
+    def read(_db, *, start, end, canonical_source_identifier, **kwargs):
+        bound.append(canonical_source_identifier)
+        record = VerificationActivityProviderRecord(
+            provider_key="yazio", status="no_data", active_energy_kcal=None,
+            record_count=0, source_types=[],
+        )
+        return SimpleNamespace(start_date=start, end_date=end, view="canonical", days=[
+            SimpleNamespace(date=date.max, canonical=record, providers=[]),
+        ])
+
+    monkeypatch.setattr("app.expert.service.read_activity_verification", read)
+    page = NutritionExpertReader(db, owner=user).get_activity_history(
+        ActivityHistoryQuery(start=date.max, end=date.max, page_size=1),
+    )
+    assert page.selected_provider == "yazio"
+    assert page.days[0].active_energy_kcal is None and page.days[0].provider_key is None
+    assert page.evidence == () and page.next_after is None
+    assert bound == ["current-yazio-instance"]
+
+
+@pytest.mark.parametrize("malformation", ["status", "value", "count", "source", "providers", "date"])
+def test_activity_reader_fails_closed_on_malformed_canonical_fields(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, malformation: str,
+) -> None:
+    selection = SimpleNamespace(provider_key="apple_health", source_type="apple_health_xml")
+    monkeypatch.setattr("app.expert.service.resolve_scalar_provider", lambda *_args, **_kwargs: selection)
+    monkeypatch.setattr(
+        "app.expert.service.activity_candidate_filters", lambda *_args, **_kwargs: ([], None),
+    )
+    record = VerificationActivityProviderRecord(
+        provider_key="apple_health", status="available", active_energy_kcal=Decimal("12.5"),
+        record_count=1, source_types=["apple_health_xml"],
+    )
+    if malformation == "status":
+        record = record.model_copy(update={"status": "unexpected"})
+    elif malformation == "value":
+        record = record.model_copy(update={"active_energy_kcal": Decimal("NaN")})
+    elif malformation == "count":
+        record = record.model_copy(update={"record_count": True})
+    elif malformation == "source":
+        record = record.model_copy(update={"source_types": ["health_auto_export_v2"]})
+    row_date = TODAY + timedelta(days=1) if malformation == "date" else TODAY
+    providers = [SimpleNamespace(provider_key="google_health")] if malformation == "providers" else []
+    monkeypatch.setattr(
+        "app.expert.service.read_activity_verification",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            start_date=TODAY, end_date=TODAY, view="canonical",
+            days=[SimpleNamespace(date=row_date, canonical=record, providers=providers)],
+        ),
+    )
+    with pytest.raises(ActivityHistoryReadInvalid):
+        NutritionExpertReader(db, owner=user).get_activity_history(
+            ActivityHistoryQuery(start=TODAY, end=TODAY),
+        )
+
+
+@pytest.mark.parametrize("arguments_json", [
+    '{"start":"2026-11-12","end":"2026-11-11"}',
+    '{"start":"2025-11-12","end":"2026-11-12"}',
+    '{"start":"2026-11-11","end":"2026-11-12","page_size":32}',
+    '{"start":"2026-11-11","end":"2026-11-12","after":"2026-11-12"}',
+    '{"start":"2026-11-11","start":"2026-11-12","end":"2026-11-12"}',
+])
+def test_activity_query_rejects_bad_bounds_and_duplicate_keys(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, arguments_json: str,
+) -> None:
+    monkeypatch.setattr(
+        expert_tools.NutritionExpertReader, "get_activity_history",
+        lambda *_args, **_kwargs: pytest.fail("invalid activity query reached canonical reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=user).execute(activity_call(arguments_json))
+    assert isinstance(result, ToolFailure) and result.error_code == "invalid_arguments"
+
+
+def test_activity_tool_rechecks_domain_before_read(db: Session, user: User, monkeypatch: pytest.MonkeyPatch) -> None:
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=("nutrition",), include_meal_names=False,
+    ))
+    monkeypatch.setattr(
+        expert_tools.NutritionExpertReader, "get_activity_history",
+        lambda *_args, **_kwargs: pytest.fail("activity-disabled read reached reader"),
+    )
+    result = NutritionExpertToolExecutor(db, owner=user).execute(activity_call(arguments()))
+    assert isinstance(result, ToolFailure) and result.error_code == "activity_disabled"
 
 
 def test_weight_reader_date_max_and_provider_without_points_are_preserved(

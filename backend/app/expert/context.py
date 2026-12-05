@@ -10,14 +10,13 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, cast
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import ColumnElement
 
 from app.activity import ACTIVE_ENERGY_METRIC, ACTIVITY_PROVIDER_SOURCE_TYPE_GROUPS
+from app.analytics.activity_sources import activity_candidate_filters as _activity_candidate_filters
 from app.analytics.nutrition_analysis import AnalysisNutritionReadError, read_analysis_nutrition
 from app.analytics.nutrition_micronutrients import (
     AnalysisMicronutrientReadError,
@@ -51,17 +50,13 @@ from app.expert.contracts import NUTRITION_METRICS, NutritionValues
 from app.expert.preferences_contracts import ExpertPreferencesView
 from app.micronutrients import MICRONUTRIENTS
 from app.models import (
-    GoogleHealthConnection,
     HealthSample,
     NutritionTarget,
     User,
     UserProfile,
-    WithingsConnection,
-    YazioConnection,
 )
 from app.nutrition.models import NutritionConsumptionEvent, NutritionSourceObservation
 from app.provider_preferences import ACTIVITY_ENERGY_DATA_AREA
-from app.services.analysis_demo import demo_source_instance_id
 
 MAX_CONTEXT_HISTORY_DAYS = 36_525
 READ_CHUNK_DAYS = 365
@@ -914,38 +909,3 @@ def _provider_coverage(
 def _target_for(targets: list[_Target], day: date) -> _Target | None:
     return next((target for target in reversed(targets)
                  if target.valid_from <= day and (target.valid_to is None or day < target.valid_to)), None)
-
-
-def _activity_candidate_filters(
-    db: Session, user_id: UUID, provider_key: str, source_type: str,
-) -> tuple[list[ColumnElement[bool]], str | None]:
-    source_identifier: str | None = None
-    filters: list[ColumnElement[bool]] = [HealthSample.source_type == source_type]
-    if provider_key == "yazio":
-        yazio_connection = db.scalar(select(YazioConnection).where(YazioConnection.user_id == user_id))
-        if yazio_connection is None:
-            raise RuntimeError("selected activity source is unavailable")
-        source_identifier = yazio_connection.source_identifier
-        filters.append(HealthSample.source_identifier == source_identifier)
-    elif provider_key == "google_health":
-        google_source_id = db.scalar(select(GoogleHealthConnection.id).where(
-            GoogleHealthConnection.user_id == user_id,
-            GoogleHealthConnection.state == "active",
-        ))
-        if google_source_id is None:
-            raise RuntimeError("selected activity source is unavailable")
-        source_identifier = str(google_source_id)
-        filters.append(HealthSample.source_identifier == source_identifier)
-    elif provider_key == "withings":
-        withings_source_id = db.scalar(select(WithingsConnection.id).where(
-            WithingsConnection.user_id == user_id,
-            WithingsConnection.state == "active",
-        ))
-        if withings_source_id is None:
-            raise RuntimeError("selected activity source is unavailable")
-        source_identifier = str(withings_source_id)
-        filters.append(HealthSample.source_identifier == source_identifier)
-    elif provider_key == "analysis_demo":
-        source_identifier = str(demo_source_instance_id(user_id))
-        filters.append(HealthSample.source_identifier == source_identifier)
-    return filters, source_identifier

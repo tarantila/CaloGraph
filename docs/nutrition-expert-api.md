@@ -26,6 +26,15 @@ including when that source has no points in the requested interval. A missing
 selection is a static unavailable result. Pagination is live and does not
 guarantee one snapshot across requests.
 
+The same owner-bound service exposes `get_activity_history(ActivityHistoryQuery)`
+as a bounded canonical activity read. Its inclusive range is 1–365 account-local
+dates, paged at up to 31 calendar days. Every day is returned; missing values are
+null, present values are canonical decimal kcal with the selected provider, and
+evidence is emitted only for present points, including explicit zero. The read
+pins the selected provider's current source instance and never fills gaps from a
+lower-priority provider or adds providers together. It reports recorded active
+energy only; it does not calculate an effective budget or energy deficit.
+
 `get_nutrient_coverage(NutrientCoverageQuery)` reads one catalogued
 micronutrient over 1–365 inclusive account-local dates. It reuses the canonical
 micronutrient reader's per-day whole-provider winners to count nutrition days
@@ -61,12 +70,12 @@ when the captured run preferences include both nutrition and meal names; the
 executor rechecks both under the account-operation lock before reading.
 
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-allowlisted `get_nutrition_days`, `get_meal_evidence`,
+allowlisted `get_nutrition_days`, `get_activity_history`, `get_meal_evidence`,
 `get_nutrient_coverage`, and `get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor
-is used by the bounded ChatGPT-plan run loop when nutrition or weight is enabled. It
+is used by the bounded ChatGPT-plan run loop when nutrition, weight, or activity is enabled. It
 adds no REST route, MCP runtime, or public schema and exposes no arbitrary
 execution, SQL, file-system or network capability.
 
@@ -206,9 +215,8 @@ executor exist internally. The experimental subscription adapter can make one
 native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
 allowlisted executor and reauthorize each subsequent send separately.
-ChatGPT-plan chat and analysis runs advertise only the nutrition and weight
-tools whose data domains are enabled; weight-only runs use the native loop as
-well. Opaque provider
+ChatGPT-plan chat and analysis runs advertise only tools whose data domains are
+enabled; activity-only runs use the native loop as well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
 connection, consent, preferences, route, account and
@@ -216,7 +224,7 @@ credential generation before each provider send. The loop allows at most three
 tool rounds and twelve calls, with bounded output and a 150-second overall
 deadline. Tool failures expose only static error codes. A failure after a tool
 round has advanced cannot fall back to another provider. Requests excluding both
-nutrition and weight retain one-shot generation; other providers do not receive tools. This
+nutrition, weight, and activity retain one-shot generation; other providers do not receive tools. This
 experimental path does not establish general provider tool capability or live
 compatibility guarantees. Streaming run events remain unimplemented. Data
 permissions have the separate contracts described below.
