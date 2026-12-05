@@ -11,6 +11,8 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.activity import ACTIVE_ENERGY_METRIC, ACTIVITY_PROVIDER_SOURCE_TYPE_GROUPS
+from app.analytics.activity_sources import activity_candidate_filters
 from app.analytics.nutrition_analysis import AnalysisNutritionReadError, read_analysis_nutrition
 from app.analytics.nutrition_micronutrients import (
     AnalysisMicronutrientReadError,
@@ -20,9 +22,15 @@ from app.analytics.provider_selection import (
     NutritionProviderUnavailable,
     resolve_nutrition_provider,
 )
+from app.analytics.scalar_selection import ScalarProviderSelectionError, resolve_scalar_provider
+from app.analytics.verification import read_activity_verification
 from app.analytics.weight_history import read_weight_history
 from app.expert.contracts import (
     NUTRITION_METRICS,
+    ActivityHistoryDay,
+    ActivityHistoryEvidence,
+    ActivityHistoryPage,
+    ActivityHistoryQuery,
     MealEvidenceEntry,
     MealEvidencePage,
     MealEvidenceQuery,
@@ -42,6 +50,7 @@ from app.expert.contracts import (
 )
 from app.micronutrients import MICRONUTRIENT_BY_METRIC
 from app.models import User
+from app.provider_preferences import ACTIVITY_ENERGY_DATA_AREA
 from app.weight import WEIGHT_PROVIDER_SOURCE_TYPE_GROUPS
 
 
@@ -55,6 +64,14 @@ class WeightHistoryProviderUnavailable(RuntimeError):
 
 class WeightHistoryReadInvalid(RuntimeError):
     """The canonical reader returned malformed rows or provenance."""
+
+
+class ActivityHistoryProviderUnavailable(RuntimeError):
+    """No canonical activity provider is selected for this account."""
+
+
+class ActivityHistoryReadInvalid(RuntimeError):
+    """The canonical activity reader returned malformed rows or provenance."""
 
 
 class MealEvidenceReadInvalid(RuntimeError):
@@ -339,4 +356,81 @@ class NutritionExpertReader:
             start=query.start, end=query.end, timezone=self._owner.timezone,
             selected_provider=canonical.selected_provider, days=tuple(days),
             evidence=tuple(evidence), next_after=end if end < query.end else None,
+        )
+
+    def get_activity_history(self, query: ActivityHistoryQuery) -> ActivityHistoryPage:
+        if not self._owner.is_active:
+            raise ExpertAccessDenied("account is inactive")
+        selection = resolve_scalar_provider(
+            self._db, user_id=self._owner.id, data_area=ACTIVITY_ENERGY_DATA_AREA,
+            source_types=ACTIVITY_PROVIDER_SOURCE_TYPE_GROUPS,
+        )
+        if selection is None:
+            raise ActivityHistoryProviderUnavailable("no readable activity provider")
+        try:
+            _, source_identifier = activity_candidate_filters(
+                self._db, self._owner.id, selection.provider_key, selection.source_type,
+            )
+        except Exception as exc:
+            raise ActivityHistoryReadInvalid("selected activity source is unavailable") from exc
+
+        start = query.start if query.after is None else query.after + timedelta(days=1)
+        end = start + timedelta(days=min(query.page_size - 1, (query.end - start).days))
+        try:
+            canonical = read_activity_verification(
+                self._db, user_id=self._owner.id, start=start, end=end, view="canonical",
+                canonical_source_identifier=source_identifier,
+            )
+        except ScalarProviderSelectionError:
+            raise
+        except Exception as exc:
+            raise ActivityHistoryReadInvalid("canonical activity read failed") from exc
+        expected_count = (end - start).days + 1
+        expected_dates = tuple(start + timedelta(days=offset) for offset in range(expected_count))
+        if (
+            canonical.start_date != start or canonical.end_date != end or canonical.view != "canonical"
+            or len(canonical.days) != expected_count
+        ):
+            raise ActivityHistoryReadInvalid("canonical activity period is invalid")
+        days: list[ActivityHistoryDay] = []
+        evidence: list[ActivityHistoryEvidence] = []
+        for row, expected_date in zip(canonical.days, expected_dates, strict=True):
+            record = row.canonical
+            if type(row.date) is not date or row.date != expected_date or row.providers:
+                raise ActivityHistoryReadInvalid("canonical activity dates are invalid")
+            if record is None:
+                raise ActivityHistoryReadInvalid("canonical activity provider is missing")
+            if (
+                record.provider_key != selection.provider_key
+                or not isinstance(record.source_types, list)
+            ):
+                raise ActivityHistoryReadInvalid("canonical activity provenance changed")
+            if record.status == "unavailable":
+                raise ActivityHistoryReadInvalid("canonical activity provider is unavailable")
+            value = record.active_energy_kcal
+            if record.status == "no_data":
+                if (
+                    value is not None or type(record.record_count) is not int
+                    or record.record_count != 0 or record.source_types
+                ):
+                    raise ActivityHistoryReadInvalid("empty canonical activity record is malformed")
+                days.append(ActivityHistoryDay(date=expected_date, active_energy_kcal=None, provider_key=None))
+                continue
+            if (
+                record.status != "available" or not isinstance(value, Decimal) or not value.is_finite()
+                or type(record.record_count) is not int or record.record_count <= 0
+                or record.source_types != [selection.source_type]
+            ):
+                raise ActivityHistoryReadInvalid("canonical activity measurement is malformed")
+            days.append(ActivityHistoryDay(
+                date=expected_date, active_energy_kcal=value, provider_key=selection.provider_key,
+            ))
+            evidence.append(ActivityHistoryEvidence(
+                id=f"activity:{expected_date.isoformat()}:{ACTIVE_ENERGY_METRIC}",
+                date=expected_date, provider_key=selection.provider_key, value=value,
+            ))
+        return ActivityHistoryPage(
+            start=query.start, end=query.end, timezone=self._owner.timezone,
+            selected_provider=selection.provider_key, days=tuple(days), evidence=tuple(evidence),
+            next_after=end if end < query.end else None,
         )

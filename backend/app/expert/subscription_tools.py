@@ -22,6 +22,7 @@ from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
 from app.expert.contracts import (
+    ActivityHistoryPage,
     MealEvidencePage,
     NutrientCoveragePage,
     NutritionDaysPage,
@@ -98,11 +99,12 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
     if checked.status != "success":
         raise ValueError
     page_type: (
-        type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
+        type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
         | type[NutrientCoveragePage]
     ) = (
         NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
         else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
+        else ActivityHistoryPage if isinstance(checked.payload, ActivityHistoryPage)
         else MealEvidencePage if isinstance(checked.payload, MealEvidencePage)
         else NutrientCoveragePage
     )
@@ -119,7 +121,10 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
         for metric_item in page.evidence:
             if metric_item.id in names:
                 raise ValueError
-            prefix = "weight:" if isinstance(page, WeightHistoryPage) else "nutrition:"
+            prefix = (
+                "weight:" if isinstance(page, WeightHistoryPage)
+                else "activity:" if isinstance(page, ActivityHistoryPage) else "nutrition:"
+            )
             if not metric_item.id.startswith(prefix):
                 raise ValueError
             names[metric_item.id] = f"{prefix}tool:{ordinal}:{metric_item.id.removeprefix(prefix)}"
@@ -151,7 +156,7 @@ def _result_output(
         raise ToolLoopFailure("invalid_response")
     try:
         expected_page: (
-            type[NutritionDaysPage] | type[WeightHistoryPage] | type[MealEvidencePage]
+            type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
             | type[NutrientCoveragePage]
         )
         if expected_tool == "get_nutrition_days":
@@ -160,6 +165,8 @@ def _result_output(
             expected_page = MealEvidencePage
         elif expected_tool == "get_weight_history":
             expected_page = WeightHistoryPage
+        elif expected_tool == "get_activity_history":
+            expected_page = ActivityHistoryPage
         elif expected_tool == "get_nutrient_coverage":
             expected_page = NutrientCoveragePage
         else:

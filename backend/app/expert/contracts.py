@@ -13,6 +13,8 @@ MAX_NUTRITION_RANGE_DAYS = 365
 MAX_NUTRITION_PAGE_DAYS = 31
 MAX_WEIGHT_RANGE_DAYS = 365
 MAX_WEIGHT_PAGE_DAYS = 31
+MAX_ACTIVITY_RANGE_DAYS = 365
+MAX_ACTIVITY_PAGE_DAYS = 31
 NutritionMetric = Literal[
     "dietary_energy_kcal", "protein_g", "carbohydrates_g", "fat_g",
     "fiber_g", "sugar_g", "saturated_fat_g",
@@ -199,6 +201,51 @@ class WeightHistoryPage(ExpertContract):
     selected_provider: str | None = Field(description="Canonical selected provider, or null when none is available.")
     days: tuple[WeightHistoryDay, ...] = Field(min_length=1, max_length=MAX_WEIGHT_PAGE_DAYS, repr=False)
     evidence: tuple[WeightHistoryEvidence, ...] = Field(max_length=MAX_WEIGHT_PAGE_DAYS, repr=False)
+    next_after: date | None = Field(
+        description="Null on the last page. Pagination is live, not a cross-request snapshot.",
+    )
+
+
+class ActivityHistoryQuery(ExpertContract):
+    start: date = Field(description="Inclusive first account-local calendar date.")
+    end: date = Field(description="Inclusive last date; at most 365 calendar days.")
+    page_size: int = Field(default=31, ge=1, le=MAX_ACTIVITY_PAGE_DAYS)
+    after: date | None = Field(
+        default=None,
+        description="Exclusive calendar-date cursor from next_after; retain start and end.",
+    )
+
+    @model_validator(mode="after")
+    def bounded_range(self) -> ActivityHistoryQuery:
+        if self.start > self.end or (self.end - self.start).days >= MAX_ACTIVITY_RANGE_DAYS:
+            raise ValueError("activity date range must contain 1 to 365 days")
+        if self.after is not None and not self.start <= self.after < self.end:
+            raise ValueError("cursor must lie inside the range and precede its end")
+        return self
+
+
+class ActivityHistoryDay(ExpertContract):
+    date: date
+    active_energy_kcal: Measurement | None = Field(repr=False)
+    provider_key: str | None = Field(description="Actual selected provider for this day, or null.")
+
+
+class ActivityHistoryEvidence(ExpertContract):
+    id: str = Field(max_length=100, description="Reference scoped to this read, not a durable snapshot ID.")
+    date: date
+    provider_key: str
+    metric: Literal["active_energy_kcal"] = "active_energy_kcal"
+    value: Measurement = Field(repr=False)
+    unit: Literal["kcal"] = "kcal"
+
+
+class ActivityHistoryPage(ExpertContract):
+    start: date
+    end: date
+    timezone: str
+    selected_provider: str | None = Field(description="Canonical selected provider, or null when none is available.")
+    days: tuple[ActivityHistoryDay, ...] = Field(min_length=1, max_length=MAX_ACTIVITY_PAGE_DAYS, repr=False)
+    evidence: tuple[ActivityHistoryEvidence, ...] = Field(max_length=MAX_ACTIVITY_PAGE_DAYS, repr=False)
     next_after: date | None = Field(
         description="Null on the last page. Pagination is live, not a cross-request snapshot.",
     )
