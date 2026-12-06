@@ -163,9 +163,13 @@ def test_malformed_canonical_period_fails_closed(
 def test_catalog_is_nutrition_only_and_executor_rechecks_domain(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert {tool.name for tool in tool_catalog()} == {"get_nutrition_days", "get_period_summary", "get_nutrient_coverage"}
+    assert {tool.name for tool in tool_catalog()} == {
+        "get_nutrition_days", "get_period_summary", "compare_periods", "get_nutrient_coverage",
+    }
     assert "get_period_summary" not in {tool.name for tool in tool_catalog(("weight",))}
+    assert "compare_periods" not in {tool.name for tool in tool_catalog(("weight",))}
     assert "get_period_summary" in {tool.name for tool in tool_catalog(("nutrition",), include_meal_names=False)}
+    assert "compare_periods" in {tool.name for tool in tool_catalog(("nutrition",), include_meal_names=False)}
     ExpertPreferencesService(db, owner=user).put(
         ExpertPreferencesPut(data_domains=("weight",), include_meal_names=False),
     )

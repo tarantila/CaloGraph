@@ -64,6 +64,27 @@ class PeriodSummaryQuery(ExpertContract):
         return self
 
 
+class ComparePeriodsQuery(ExpertContract):
+    """Two bounded, chronological, non-overlapping account-local periods."""
+
+    baseline_start: date = Field(description="Inclusive first baseline account-local date.")
+    baseline_end: date = Field(description="Inclusive last baseline account-local date.")
+    comparison_start: date = Field(description="Inclusive first comparison account-local date.")
+    comparison_end: date = Field(description="Inclusive last comparison account-local date.")
+
+    @model_validator(mode="after")
+    def bounded_chronological_periods(self) -> ComparePeriodsQuery:
+        for start, end in (
+            (self.baseline_start, self.baseline_end),
+            (self.comparison_start, self.comparison_end),
+        ):
+            if start > end or (end - start).days >= MAX_NUTRITION_RANGE_DAYS:
+                raise ValueError("each nutrition period must contain 1 to 365 days")
+        if self.baseline_end >= self.comparison_start:
+            raise ValueError("baseline period must precede comparison period")
+        return self
+
+
 class PeriodSummaryMetric(ExpertContract):
     metric: NutritionMetric
     count: int = Field(ge=0)
@@ -96,7 +117,9 @@ class PeriodSummaryProvider(ExpertContract):
     days_with_data: int = Field(ge=1)
 
 
-class PeriodSummaryPage(ExpertContract):
+class PeriodSummaryData(ExpertContract):
+    """Validated summary facts shared by standalone and comparison reads."""
+
     start: date
     end: date
     timezone: str
@@ -104,10 +127,9 @@ class PeriodSummaryPage(ExpertContract):
     nutrition_days_with_data: int = Field(ge=0, le=MAX_NUTRITION_RANGE_DAYS)
     metrics: tuple[PeriodSummaryMetric, ...] = Field(min_length=7, max_length=7)
     providers: tuple[PeriodSummaryProvider, ...] = Field(max_length=MAX_NUTRITION_RANGE_DAYS)
-    evidence: tuple[PeriodSummaryEvidence, ...] = Field(min_length=7, max_length=7, repr=False)
 
     @model_validator(mode="after")
-    def bounded_evidence_period(self) -> PeriodSummaryPage:
+    def bounded_summary_period(self) -> PeriodSummaryData:
         expected_days = (self.end - self.start).days + 1
         if self.calendar_days != expected_days or not 1 <= expected_days <= MAX_NUTRITION_RANGE_DAYS:
             raise ValueError("summary calendar period is invalid")
@@ -121,6 +143,14 @@ class PeriodSummaryPage(ExpertContract):
             raise ValueError("summary coverage counts are invalid")
         if tuple(item.metric for item in self.metrics) != NUTRITION_METRICS:
             raise ValueError("summary metrics are invalid")
+        return self
+
+
+class PeriodSummaryPage(PeriodSummaryData):
+    evidence: tuple[PeriodSummaryEvidence, ...] = Field(min_length=7, max_length=7, repr=False)
+
+    @model_validator(mode="after")
+    def matching_evidence(self) -> PeriodSummaryPage:
         if tuple(item.metric for item in self.evidence) != NUTRITION_METRICS:
             raise ValueError("summary evidence is invalid")
         if any(
@@ -130,6 +160,75 @@ class PeriodSummaryPage(ExpertContract):
             for metric, summary, evidence in zip(NUTRITION_METRICS, self.metrics, self.evidence, strict=True)
         ):
             raise ValueError("summary evidence does not match its metric")
+        return self
+
+
+class ComparePeriodEvidence(ExpertContract):
+    id: str = Field(max_length=100, description="Reference scoped to this comparison read.")
+    metric: NutritionMetric
+    unit: Literal["kcal", "g"]
+    baseline: PeriodSummaryMetric
+    comparison: PeriodSummaryMetric
+    mean_difference: Measurement | None = Field(repr=False)
+
+    @model_validator(mode="after")
+    def matching_metric_and_difference(self) -> ComparePeriodEvidence:
+        if (
+            self.baseline.metric != self.metric or self.comparison.metric != self.metric
+            or self.baseline.unit != self.unit or self.comparison.unit != self.unit
+            or ((self.metric == "dietary_energy_kcal") != (self.unit == "kcal"))
+        ):
+            raise ValueError("comparison evidence metric is inconsistent")
+        expected = (
+            self.comparison.mean - self.baseline.mean
+            if self.comparison.mean is not None and self.baseline.mean is not None else None
+        )
+        if self.mean_difference != expected:
+            raise ValueError("comparison evidence difference is inconsistent")
+        return self
+
+
+class ComparePeriodsPage(ExpertContract):
+    start: date
+    end: date
+    timezone: str
+    comparison_basis: Literal["recorded_day_mean"] = "recorded_day_mean"
+    baseline: PeriodSummaryData
+    comparison: PeriodSummaryData
+    evidence: tuple[ComparePeriodEvidence, ...] = Field(min_length=7, max_length=7, repr=False)
+
+    @model_validator(mode="after")
+    def bounded_comparison_evidence(self) -> ComparePeriodsPage:
+        if (
+            self.baseline.start > self.baseline.end
+            or self.comparison.start > self.comparison.end
+            or (self.baseline.end - self.baseline.start).days >= MAX_NUTRITION_RANGE_DAYS
+            or (self.comparison.end - self.comparison.start).days >= MAX_NUTRITION_RANGE_DAYS
+            or self.baseline.end >= self.comparison.start
+            or self.start != self.baseline.start or self.end != self.comparison.end
+            or self.timezone != self.baseline.timezone or self.timezone != self.comparison.timezone
+        ):
+            raise ValueError("comparison period metadata is invalid")
+        if tuple(item.metric for item in self.evidence) != NUTRITION_METRICS:
+            raise ValueError("comparison evidence is invalid")
+        for metric, baseline, comparison, evidence in zip(
+            NUTRITION_METRICS, self.baseline.metrics, self.comparison.metrics, self.evidence, strict=True,
+        ):
+            expected_id = (
+                f"nutrition:compare:{self.baseline.start}:{self.baseline.end}:"
+                f"{self.comparison.start}:{self.comparison.end}:{metric}"
+            )
+            expected_difference = (
+                comparison.mean - baseline.mean
+                if comparison.mean is not None and baseline.mean is not None else None
+            )
+            if (
+                evidence.id != expected_id or evidence.metric != metric
+                or evidence.baseline != baseline or evidence.comparison != comparison
+                or evidence.unit != baseline.unit or evidence.unit != comparison.unit
+                or evidence.mean_difference != expected_difference
+            ):
+                raise ValueError("comparison evidence does not match its periods")
         return self
 
 

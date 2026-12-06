@@ -71,6 +71,19 @@ targets, profile, weight, or activity and makes no target, adequacy, or
 deficiency assessment. Its seven evidence references are scoped to this live
 read, which is not a cross-call snapshot.
 
+`compare_periods(ComparePeriodsQuery)` reads two chronological, non-overlapping
+inclusive account-local periods, each 1–365 days. The periods may have unequal
+lengths and may have a gap; each is read separately through the same canonical
+summary reader, so calendar days across a gap are never materialized. For each
+of the seven metrics it returns both periods' counts, totals, recorded-day
+means, units and provider coverage, plus the signed difference
+`comparison.mean - baseline.mean`. A difference is null if either period has
+no recorded value for that metric; an explicit zero remains recorded. The
+result describes recorded values only and does not state percentage change,
+diary completeness, target adherence, adequacy, deficiency, causation or
+improvement. The two live reads are not an atomic cross-range snapshot, and a
+failure in either read fails the whole tool call.
+
 The service composes the existing canonical source selection and nutrition
 reader. One provider owns each whole nutrition day. Missing secondary values
 remain null; a lower-priority provider cannot fill them. Explicit zero remains
@@ -95,7 +108,7 @@ when the captured run preferences include both nutrition and meal names; the
 executor rechecks both under the account-operation lock before reading.
 
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-allowlisted `get_nutrition_days`, `get_period_summary`, `get_activity_history`, `get_meal_evidence`,
+allowlisted `get_nutrition_days`, `get_period_summary`, `compare_periods`, `get_activity_history`, `get_meal_evidence`,
 `get_nutrient_coverage`, `get_target_history`, and `get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,

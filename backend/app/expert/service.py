@@ -33,6 +33,9 @@ from app.expert.contracts import (
     ActivityHistoryEvidence,
     ActivityHistoryPage,
     ActivityHistoryQuery,
+    ComparePeriodEvidence,
+    ComparePeriodsPage,
+    ComparePeriodsQuery,
     MealEvidenceEntry,
     MealEvidencePage,
     MealEvidenceQuery,
@@ -45,6 +48,7 @@ from app.expert.contracts import (
     NutritionDaysQuery,
     NutritionEvidence,
     NutritionValues,
+    PeriodSummaryData,
     PeriodSummaryEvidence,
     PeriodSummaryMetric,
     PeriodSummaryPage,
@@ -232,6 +236,51 @@ class NutritionExpertReader:
             )
         except (ValueError, TypeError, ArithmeticError) as exc:
             raise PeriodSummaryReadInvalid("canonical nutrition summary aggregate is invalid") from exc
+
+    def compare_periods(self, query: ComparePeriodsQuery) -> ComparePeriodsPage:
+        """Compare two live bounded summaries using recorded-day means only."""
+        if not self._owner.is_active:
+            raise ExpertAccessDenied("account is inactive")
+        baseline_page = self.get_period_summary(PeriodSummaryQuery(
+            start=query.baseline_start, end=query.baseline_end,
+        ))
+        comparison_page = self.get_period_summary(PeriodSummaryQuery(
+            start=query.comparison_start, end=query.comparison_end,
+        ))
+        try:
+            def summary_data(page: PeriodSummaryPage) -> PeriodSummaryData:
+                return PeriodSummaryData(
+                    start=page.start, end=page.end, timezone=page.timezone,
+                    calendar_days=page.calendar_days,
+                    nutrition_days_with_data=page.nutrition_days_with_data,
+                    metrics=page.metrics, providers=page.providers,
+                )
+
+            baseline = summary_data(baseline_page)
+            comparison = summary_data(comparison_page)
+            evidence = tuple(ComparePeriodEvidence(
+                id=(
+                    f"nutrition:compare:{query.baseline_start}:{query.baseline_end}:"
+                    f"{query.comparison_start}:{query.comparison_end}:{metric}"
+                ),
+                metric=metric,
+                unit=baseline_metric.unit,
+                baseline=baseline_metric,
+                comparison=comparison_metric,
+                mean_difference=(
+                    comparison_metric.mean - baseline_metric.mean
+                    if comparison_metric.mean is not None and baseline_metric.mean is not None else None
+                ),
+            ) for metric, baseline_metric, comparison_metric in zip(
+                NUTRITION_METRICS, baseline.metrics, comparison.metrics, strict=True,
+            ))
+            return ComparePeriodsPage(
+                start=query.baseline_start, end=query.comparison_end,
+                timezone=self._owner.timezone, baseline=baseline, comparison=comparison,
+                evidence=evidence,
+            )
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise PeriodSummaryReadInvalid("canonical nutrition comparison is invalid") from exc
 
     def get_meal_evidence(self, query: MealEvidenceQuery) -> MealEvidencePage:
         if not self._owner.is_active:
