@@ -26,6 +26,7 @@ from app.expert.contracts import (
     MealEvidencePage,
     NutrientCoveragePage,
     NutritionDaysPage,
+    TargetHistoryPage,
     WeightHistoryPage,
 )
 from app.expert.tools import ToolFailure, ToolResult, ToolSuccess, tool_catalog
@@ -100,12 +101,13 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
         raise ValueError
     page_type: (
         type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-        | type[NutrientCoveragePage]
+        | type[NutrientCoveragePage] | type[TargetHistoryPage]
     ) = (
         NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
         else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
         else ActivityHistoryPage if isinstance(checked.payload, ActivityHistoryPage)
         else MealEvidencePage if isinstance(checked.payload, MealEvidencePage)
+        else TargetHistoryPage if isinstance(checked.payload, TargetHistoryPage)
         else NutrientCoveragePage
     )
     page = page_type.model_validate(checked.payload.model_dump(mode="python", warnings=False), strict=True)
@@ -123,13 +125,18 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
                 raise ValueError
             prefix = (
                 "weight:" if isinstance(page, WeightHistoryPage)
-                else "activity:" if isinstance(page, ActivityHistoryPage) else "nutrition:"
+                else "activity:" if isinstance(page, ActivityHistoryPage)
+                else "targets:" if isinstance(page, TargetHistoryPage) else "nutrition:"
             )
             if not metric_item.id.startswith(prefix):
                 raise ValueError
             names[metric_item.id] = f"{prefix}tool:{ordinal}:{metric_item.id.removeprefix(prefix)}"
             evidence.append({**metric_item.model_dump(mode="json"), "id": names[metric_item.id]})
     serialized_page = page.model_dump(mode="json")
+    if isinstance(page, TargetHistoryPage):
+        for day in serialized_page["days"]:
+            if day["evidence_id"] is not None:
+                day["evidence_id"] = names[day["evidence_id"]]
     snapshot: dict[str, object] = {**serialized_page}
     if isinstance(page, MealEvidencePage):
         snapshot["meals"] = evidence
@@ -157,7 +164,7 @@ def _result_output(
     try:
         expected_page: (
             type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-            | type[NutrientCoveragePage]
+            | type[NutrientCoveragePage] | type[TargetHistoryPage]
         )
         if expected_tool == "get_nutrition_days":
             expected_page = NutritionDaysPage
@@ -169,6 +176,8 @@ def _result_output(
             expected_page = ActivityHistoryPage
         elif expected_tool == "get_nutrient_coverage":
             expected_page = NutrientCoveragePage
+        elif expected_tool == "get_target_history":
+            expected_page = TargetHistoryPage
         else:
             raise ValueError
         if not isinstance(result.payload, expected_page):

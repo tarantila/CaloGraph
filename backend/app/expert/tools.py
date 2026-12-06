@@ -28,6 +28,8 @@ from app.expert.contracts import (
     NutrientCoverageQuery,
     NutritionDaysPage,
     NutritionDaysQuery,
+    TargetHistoryPage,
+    TargetHistoryQuery,
     WeightHistoryPage,
     WeightHistoryQuery,
 )
@@ -40,6 +42,7 @@ from app.expert.service import (
     MealEvidenceReadInvalid,
     NutrientCoverageReadInvalid,
     NutritionExpertReader,
+    TargetHistoryReadInvalid,
     WeightHistoryProviderUnavailable,
     WeightHistoryReadInvalid,
 )
@@ -53,6 +56,7 @@ from app.services.user_operation_lock import (
 MAX_TOOL_RESPONSE_BYTES = 64 * 1024
 ToolErrorCode = Literal[
     "unknown_tool", "invalid_arguments", "account_inactive", "nutrition_disabled", "weight_disabled",
+    "targets_disabled",
     "activity_disabled",
     "meal_names_disabled",
     "provider_unavailable", "provider_not_ready", "busy", "response_too_large",
@@ -67,7 +71,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -120,6 +124,16 @@ def tool_catalog(
             ),
             parameters=WeightHistoryQuery.model_json_schema(),
         ))
+    if "targets" in data_domains:
+        tools.append(AIToolDefinition(
+            name="get_target_history",
+            description=(
+                "Read a bounded page of the authenticated account's historically valid base nutrition targets. "
+                "Dates are inclusive and account-local; missing target days remain explicit; continue with next_after. "
+                "Values exclude activity credits and do not represent effective budgets."
+            ),
+            parameters=TargetHistoryQuery.model_json_schema(),
+        ))
     if "activity" in data_domains:
         tools.append(AIToolDefinition(
             name="get_activity_history",
@@ -169,7 +183,7 @@ class NutritionExpertToolExecutor:
 
         call_id = validated_call.call_id
         if validated_call.name not in {
-            "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence", "get_nutrient_coverage",
+            "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence", "get_nutrient_coverage", "get_target_history",
         }:
             return _failure(call_id, "unknown_tool")
 
@@ -181,7 +195,7 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery
+            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery | TargetHistoryQuery
             if validated_call.name == "get_nutrition_days":
                 query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_meal_evidence":
@@ -190,6 +204,8 @@ class NutritionExpertToolExecutor:
                 query = NutrientCoverageQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_activity_history":
                 query = ActivityHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            elif validated_call.name == "get_target_history":
+                query = TargetHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
             else:
                 query = WeightHistoryQuery.model_validate_json(validated_call.arguments_json, strict=True)
         except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError):
@@ -197,7 +213,7 @@ class NutritionExpertToolExecutor:
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
-                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage
+                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
@@ -229,6 +245,13 @@ class NutritionExpertToolExecutor:
                     page = NutritionExpertReader(
                         self._db, owner=current_owner,
                     ).get_nutrient_coverage(query)
+                elif validated_call.name == "get_target_history":
+                    if "targets" not in preferences.data_domains:
+                        return _failure(call_id, "targets_disabled")
+                    assert isinstance(query, TargetHistoryQuery)
+                    page = NutritionExpertReader(
+                        self._db, owner=current_owner,
+                    ).get_target_history(query)
                 else:
                     if "nutrition" not in preferences.data_domains:
                         return _failure(call_id, "nutrition_disabled")
@@ -261,6 +284,8 @@ class NutritionExpertToolExecutor:
         except MealEvidenceReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except NutrientCoverageReadInvalid:
+            return _failure(call_id, "provider_not_ready")
+        except TargetHistoryReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except ConnectionProblem as exc:
             if exc.code == "account-inactive":

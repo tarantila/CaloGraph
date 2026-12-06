@@ -1,6 +1,6 @@
 """Transport-neutral contracts; calendar dates refer to the owner's local days."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,6 +15,8 @@ MAX_WEIGHT_RANGE_DAYS = 365
 MAX_WEIGHT_PAGE_DAYS = 31
 MAX_ACTIVITY_RANGE_DAYS = 365
 MAX_ACTIVITY_PAGE_DAYS = 31
+MAX_TARGET_RANGE_DAYS = 365
+MAX_TARGET_PAGE_DAYS = 31
 NutritionMetric = Literal[
     "dietary_energy_kcal", "protein_g", "carbohydrates_g", "fat_g",
     "fiber_g", "sugar_g", "saturated_fat_g",
@@ -249,6 +251,87 @@ class ActivityHistoryPage(ExpertContract):
     next_after: date | None = Field(
         description="Null on the last page. Pagination is live, not a cross-request snapshot.",
     )
+
+
+class TargetHistoryQuery(ExpertContract):
+    """A bounded inclusive account-local range of historical base targets."""
+
+    start: date = Field(description="Inclusive first account-local calendar date.")
+    end: date = Field(description="Inclusive last date; at most 365 calendar days.")
+    page_size: int = Field(default=31, ge=1, le=MAX_TARGET_PAGE_DAYS)
+    after: date | None = Field(
+        default=None,
+        description="Exclusive calendar-date cursor from next_after; retain start and end.",
+    )
+
+    @model_validator(mode="after")
+    def bounded_range(self) -> TargetHistoryQuery:
+        if self.start > self.end or (self.end - self.start).days >= MAX_TARGET_RANGE_DAYS:
+            raise ValueError("target date range must contain 1 to 365 days")
+        if self.after is not None and not self.start <= self.after < self.end:
+            raise ValueError("cursor must lie inside the range and precede its end")
+        return self
+
+
+class TargetHistoryEvidence(ExpertContract):
+    """One day's effective base target and the interval that supplied it."""
+
+    id: str = Field(max_length=100, description="Reference scoped to this read.")
+    date: date
+    valid_from: CalendarDate
+    valid_to: CalendarDate | None
+    calories_kcal: Measurement
+    maintenance_kcal: Measurement | None
+    protein_g: Measurement
+    carbs_g: Measurement | None
+    fat_g: Measurement | None
+    fiber_g: Measurement | None
+
+
+class TargetHistoryDay(ExpertContract):
+    date: date
+    evidence_id: str | None = Field(default=None, max_length=100)
+
+
+class TargetHistoryPage(ExpertContract):
+    start: date
+    end: date
+    timezone: str
+    comparison_basis: Literal["base_target_without_activity_credit"] = "base_target_without_activity_credit"
+    days: tuple[TargetHistoryDay, ...] = Field(min_length=1, max_length=MAX_TARGET_PAGE_DAYS, repr=False)
+    evidence: tuple[TargetHistoryEvidence, ...] = Field(max_length=MAX_TARGET_PAGE_DAYS, repr=False)
+    next_after: date | None = Field(
+        description="Null on the last page. Pagination is live, not a cross-request snapshot.",
+    )
+
+    @model_validator(mode="after")
+    def bounded_evidence_period(self) -> TargetHistoryPage:
+        expected_count = (self.end - self.start).days + 1
+        if expected_count < 1 or expected_count > MAX_TARGET_PAGE_DAYS or len(self.days) != expected_count:
+            raise ValueError("target history page dates are invalid")
+        expected_dates = tuple(self.start + timedelta(days=i) for i in range(expected_count))
+        if tuple(item.date for item in self.days) != expected_dates:
+            raise ValueError("target history days do not match page")
+        evidence_by_id = {item.id: item for item in self.evidence}
+        if len(evidence_by_id) != len(self.evidence):
+            raise ValueError("duplicate target history evidence")
+        referenced = set()
+        for day in self.days:
+            if day.evidence_id is None:
+                continue
+            evidence = evidence_by_id.get(day.evidence_id)
+            if evidence is None or evidence.date != day.date:
+                raise ValueError("target history evidence reference is invalid")
+            if not (evidence.valid_from <= day.date and (evidence.valid_to is None or day.date < evidence.valid_to)):
+                raise ValueError("target history evidence interval is invalid")
+            if evidence.id != f"targets:{day.date.isoformat()}:base":
+                raise ValueError("target history evidence identifier is invalid")
+            referenced.add(day.evidence_id)
+        if referenced != set(evidence_by_id):
+            raise ValueError("unreferenced target history evidence")
+        if self.next_after is not None and self.next_after != self.days[-1].date:
+            raise ValueError("target history cursor does not match page")
+        return self
 
 
 class MealEvidenceQuery(ExpertContract):
