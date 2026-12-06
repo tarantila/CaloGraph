@@ -22,6 +22,8 @@ from app.analytics.weight_history import WeightHistorySourceUnavailable
 from app.expert.contracts import (
     ActivityHistoryPage,
     ActivityHistoryQuery,
+    ComparePeriodsPage,
+    ComparePeriodsQuery,
     MealEvidencePage,
     MealEvidenceQuery,
     NutrientCoveragePage,
@@ -74,7 +76,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage | ComparePeriodsPage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -110,6 +112,17 @@ def tool_catalog(
                 "diary completeness, nutrition targets, adequacy, or deficiency."
             ),
             parameters=PeriodSummaryQuery.model_json_schema(),
+        ))
+        tools.append(AIToolDefinition(
+            name="compare_periods",
+            description=(
+                "Compare recorded-day means for seven core nutrition metrics across two chronological, "
+                "non-overlapping inclusive account-local periods, each at most 365 days. The result is "
+                "comparison period minus baseline period; periods may have different lengths and a gap. "
+                "Missing metric means produce no difference. This comparison does not assess diary "
+                "completeness, targets, adequacy, deficiency, causation, or improvement."
+            ),
+            parameters=ComparePeriodsQuery.model_json_schema(),
         ))
         tools.append(AIToolDefinition(
             name="get_nutrient_coverage",
@@ -198,7 +211,7 @@ class NutritionExpertToolExecutor:
         call_id = validated_call.call_id
         if validated_call.name not in {
             "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence", "get_nutrient_coverage", "get_target_history",
-        "get_period_summary",
+            "get_period_summary", "compare_periods",
         }:
             return _failure(call_id, "unknown_tool")
 
@@ -210,11 +223,13 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery | TargetHistoryQuery | PeriodSummaryQuery
+            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery | TargetHistoryQuery | PeriodSummaryQuery | ComparePeriodsQuery
             if validated_call.name == "get_nutrition_days":
                 query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_period_summary":
                 query = PeriodSummaryQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            elif validated_call.name == "compare_periods":
+                query = ComparePeriodsQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_meal_evidence":
                 query = MealEvidenceQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_nutrient_coverage":
@@ -230,17 +245,20 @@ class NutritionExpertToolExecutor:
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
-                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage
+                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage | ComparePeriodsPage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
-                if validated_call.name in {"get_nutrition_days", "get_period_summary"}:
+                if validated_call.name in {"get_nutrition_days", "get_period_summary", "compare_periods"}:
                     if "nutrition" not in preferences.data_domains:
                         return _failure(call_id, "nutrition_disabled")
                     reader = NutritionExpertReader(self._db, owner=current_owner)
                     if validated_call.name == "get_period_summary":
                         assert isinstance(query, PeriodSummaryQuery)
                         page = reader.get_period_summary(query)
+                    elif validated_call.name == "compare_periods":
+                        assert isinstance(query, ComparePeriodsQuery)
+                        page = reader.compare_periods(query)
                     else:
                         assert isinstance(query, NutritionDaysQuery)
                         page = reader.get_nutrition_days(query)

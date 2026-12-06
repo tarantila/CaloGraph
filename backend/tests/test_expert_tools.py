@@ -77,17 +77,19 @@ def arguments(**overrides: object) -> str:
 
 def test_catalog_is_derived_from_the_canonical_query_schema() -> None:
     catalog = tool_catalog()
-    assert len(catalog) == 3
+    assert len(catalog) == 4
     assert catalog[0].name == "get_nutrition_days"
     assert catalog[0].parameters == NutritionDaysQuery.model_json_schema()
     assert catalog[1].name == "get_period_summary"
-    assert catalog[2].name == "get_nutrient_coverage"
+    assert catalog[2].name == "compare_periods"
+    assert catalog[3].name == "get_nutrient_coverage"
 
 
 def test_catalog_advertises_only_enabled_domains() -> None:
     assert tool_catalog(("weight",))[0].name == "get_weight_history"
     assert tool_catalog(("nutrition", "weight")) == (
-        tool_catalog()[0], tool_catalog()[1], tool_catalog()[2], tool_catalog(("weight",))[0],
+        tool_catalog()[0], tool_catalog()[1], tool_catalog()[2], tool_catalog()[3],
+        tool_catalog(("weight",))[0],
     )
     assert tool_catalog(("activity",))[0].name == "get_activity_history"
     assert tool_catalog(("activity", "weight"))[0].name == "get_weight_history"

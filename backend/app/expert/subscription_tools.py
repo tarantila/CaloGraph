@@ -23,6 +23,7 @@ from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
 from app.expert.contracts import (
     ActivityHistoryPage,
+    ComparePeriodsPage,
     MealEvidencePage,
     NutrientCoveragePage,
     NutritionDaysPage,
@@ -102,13 +103,14 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
         raise ValueError
     page_type: (
         type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-        | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage]
+        | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage] | type[ComparePeriodsPage]
     ) = (
         NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
         else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
         else ActivityHistoryPage if isinstance(checked.payload, ActivityHistoryPage)
         else MealEvidencePage if isinstance(checked.payload, MealEvidencePage)
         else TargetHistoryPage if isinstance(checked.payload, TargetHistoryPage)
+        else ComparePeriodsPage if isinstance(checked.payload, ComparePeriodsPage)
         else PeriodSummaryPage if isinstance(checked.payload, PeriodSummaryPage)
         else NutrientCoveragePage
     )
@@ -166,7 +168,7 @@ def _result_output(
     try:
         expected_page: (
             type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-            | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage]
+            | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage] | type[ComparePeriodsPage]
         )
         if expected_tool == "get_nutrition_days":
             expected_page = NutritionDaysPage
@@ -182,6 +184,8 @@ def _result_output(
             expected_page = TargetHistoryPage
         elif expected_tool == "get_period_summary":
             expected_page = PeriodSummaryPage
+        elif expected_tool == "compare_periods":
+            expected_page = ComparePeriodsPage
         else:
             raise ValueError
         if not isinstance(result.payload, expected_page):

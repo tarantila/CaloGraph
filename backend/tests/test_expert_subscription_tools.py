@@ -35,6 +35,8 @@ from app.expert.contracts import (
     ActivityHistoryDay,
     ActivityHistoryEvidence,
     ActivityHistoryPage,
+    ComparePeriodEvidence,
+    ComparePeriodsPage,
     MealEvidenceEntry,
     MealEvidencePage,
     NutrientCoverageContributor,
@@ -44,6 +46,7 @@ from app.expert.contracts import (
     NutritionDaysPage,
     NutritionEvidence,
     NutritionValues,
+    PeriodSummaryData,
     PeriodSummaryEvidence,
     PeriodSummaryMetric,
     PeriodSummaryPage,
@@ -380,6 +383,69 @@ def test_native_period_summary_round_records_bounded_live_evidence(monkeypatch) 
     assert len(authorized) == 2 and len(authorized[1]) == 1
 
 
+def test_compare_periods_success_payload_rewrites_only_actual_top_level_evidence() -> None:
+    result, snapshot = expert_tools._success_payload(
+        ToolSuccess(call_id="compare-call", payload=_compare_periods_page()), 3,
+    )
+    evidence = next(item for item in snapshot["evidence"] if item["metric"] == "protein_g")
+    assert evidence["id"].startswith("nutrition:tool:3:compare:")
+    assert evidence["baseline"]["mean"] == "2.5"
+    assert evidence["comparison"]["mean"] == "5"
+    assert evidence["mean_difference"] == "2.5"
+    assert snapshot["baseline"]["providers"][0]["provider_key"] == "apple_health"
+    assert result["payload"]["evidence"] == snapshot["evidence"]
+
+
+def test_native_compare_periods_round_uses_fresh_nutrition_tool_and_actual_evidence(monkeypatch) -> None:
+    grant = _grant()
+    sends, authorized = [], []
+
+    def native_turn(grant, request, timeout):
+        sends.append(request)
+        assert "compare_periods" in {item.name for item in request.tools}
+        if len(sends) == 1:
+            call = AIToolCall(
+                call_id="compare-call", name="compare_periods",
+                arguments_json=(
+                    '{"baseline_start":"2026-01-02","baseline_end":"2026-01-02",'
+                    '"comparison_start":"2026-01-04","comparison_end":"2026-01-04"}'
+                ),
+            )
+            return ToolTurnResult(
+                model_id=request.request.model_id, calls=(call,),
+                provider_state=AIProviderState(
+                    provider=ProviderKind.CHATGPT_PLAN, model_id=request.request.model_id,
+                    payload_json=json.dumps({
+                        "version": 1, "owner": str(grant.user_id),
+                        "connection": str(grant.connection_id),
+                        "credential_version": grant.credential_version,
+                        "model": request.request.model_id,
+                        "items": [{
+                            "id": "compare-item", "type": "function_call", "status": "completed",
+                            "call_id": call.call_id, "name": call.name,
+                            "arguments": call.arguments_json,
+                        }],
+                    }),
+                ),
+            )
+        output = json.loads(request.exchanges[0].outputs[0].content)
+        assert len(output["payload"]["evidence"]) == 7
+        assert output["payload"]["evidence"][1]["mean_difference"] == "2.5"
+        return ToolTurnResult(model_id=request.request.model_id, final=_success())
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    final, evidence_ids = expert_tools.execute_subscription_tool_turns(
+        grant, _loop_request(), timeout_seconds=30,
+        authorize_send=lambda snapshots: authorized.append(snapshots),
+        authorize_read=lambda: None,
+        execute_call=lambda call: ToolSuccess(call_id=call.call_id, payload=_compare_periods_page()),
+    )
+    assert final.finish_reason == FinishReason.SUCCESS
+    assert len(sends) == 2 and len(evidence_ids) == 7
+    assert all(item.startswith("nutrition:tool:1:compare:") for item in evidence_ids)
+    assert len(authorized) == 2 and len(authorized[1]) == 1
+
+
 def test_meal_name_preference_change_after_read_prevents_resend_and_persistence(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -610,6 +676,48 @@ def _period_summary_page() -> PeriodSummaryPage:
         nutrition_days_with_data=1, metrics=metrics,
         providers=(PeriodSummaryProvider(provider_key="apple_health", days_with_data=1),),
         evidence=evidence,
+    )
+
+
+def _compare_periods_page() -> ComparePeriodsPage:
+    baseline_start = date(2026, 1, 2)
+    comparison_start = date(2026, 1, 4)
+    baseline_metrics = tuple(PeriodSummaryMetric(
+        metric=metric, count=(1 if metric == "protein_g" else 0),
+        total=(Decimal("2.5") if metric == "protein_g" else None),
+        mean=(Decimal("2.5") if metric == "protein_g" else None),
+        unit="kcal" if metric == "dietary_energy_kcal" else "g",
+    ) for metric in NUTRITION_METRICS)
+    comparison_metrics = tuple(PeriodSummaryMetric(
+        metric=metric, count=(1 if metric == "protein_g" else 0),
+        total=(Decimal("5") if metric == "protein_g" else None),
+        mean=(Decimal("5") if metric == "protein_g" else None),
+        unit="kcal" if metric == "dietary_energy_kcal" else "g",
+    ) for metric in NUTRITION_METRICS)
+    baseline = PeriodSummaryData(
+        start=baseline_start, end=baseline_start, timezone="Europe/Berlin",
+        calendar_days=1, nutrition_days_with_data=1, metrics=baseline_metrics,
+        providers=(PeriodSummaryProvider(provider_key="apple_health", days_with_data=1),),
+    )
+    comparison = PeriodSummaryData(
+        start=comparison_start, end=comparison_start, timezone="Europe/Berlin",
+        calendar_days=1, nutrition_days_with_data=1, metrics=comparison_metrics,
+        providers=(PeriodSummaryProvider(provider_key="apple_health", days_with_data=1),),
+    )
+    return ComparePeriodsPage(
+        start=baseline_start, end=comparison_start, timezone="Europe/Berlin",
+        baseline=baseline, comparison=comparison,
+        evidence=tuple(ComparePeriodEvidence(
+            id=f"nutrition:compare:{baseline_start}:{baseline_start}:{comparison_start}:{comparison_start}:{metric}",
+            metric=metric, unit=baseline_metric.unit,
+            baseline=baseline_metric, comparison=comparison_metric,
+            mean_difference=(
+                comparison_metric.mean - baseline_metric.mean
+                if comparison_metric.mean is not None and baseline_metric.mean is not None else None
+            ),
+        ) for metric, baseline_metric, comparison_metric in zip(
+            NUTRITION_METRICS, baseline_metrics, comparison_metrics, strict=True,
+        )),
     )
 
 
@@ -942,7 +1050,7 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
         sent.append(turn_request)
         assert [tool.name for tool in turn_request.tools] == (
             ["get_weight_history"] if domains == ("weight",)
-            else ["get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_weight_history"]
+            else ["get_nutrition_days", "get_period_summary", "compare_periods", "get_nutrient_coverage", "get_weight_history"]
         )
         if len(sent) == 1:
             weight_call = AIToolCall(
@@ -1079,7 +1187,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
     def native_turn(grant, turn_request, _timeout):
         sent.append(turn_request)
         expected_tools = ["get_activity_history"] if domains == ("activity",) else [
-            "get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_activity_history",
+            "get_nutrition_days", "get_period_summary", "compare_periods", "get_nutrient_coverage", "get_activity_history",
         ]
         assert [tool.name for tool in turn_request.tools] == expected_tools
         if len(sent) == 1:
@@ -1139,7 +1247,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
         assert outcome.error_code == "invalid_evidence"
 
 
-@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_target_history"])
+@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_period_summary", "compare_periods", "get_nutrient_coverage", "get_target_history"])
 @pytest.mark.parametrize("change", ["cancel", "revoke", "preferences", "disconnect", "model", "timezone"])
 def test_native_tool_loop_rechecks_authorization_after_first_reply(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str, tool_name: str,
@@ -1300,7 +1408,7 @@ def _call_turn(grant, model_id: str, tool_name: str = "get_nutrition_days") -> T
     )
 
 
-@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_nutrient_coverage", "get_period_summary"])
+@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_nutrient_coverage", "get_period_summary", "compare_periods"])
 def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch, tool_name: str,
 ) -> None:
@@ -1324,6 +1432,7 @@ def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
             call_id=call.call_id,
             payload=(
                 _nutrient_coverage_page() if tool_name == "get_nutrient_coverage"
+                else _compare_periods_page() if tool_name == "compare_periods"
                 else _period_summary_page() if tool_name == "get_period_summary" else _page()
             ),
         )
@@ -1486,6 +1595,7 @@ def _loop_request() -> GenerationRequest:
 @pytest.mark.parametrize("tool_name", [
     "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence",
     "get_nutrient_coverage", "get_period_summary",
+    "compare_periods",
 ])
 def test_wrong_typed_tool_result_stops_before_another_send(monkeypatch, tool_name: str) -> None:
     grant = _grant()
