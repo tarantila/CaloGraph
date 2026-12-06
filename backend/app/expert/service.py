@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.activity import ACTIVE_ENERGY_METRIC, ACTIVITY_PROVIDER_SOURCE_TYPE_GROUPS
@@ -25,6 +26,7 @@ from app.analytics.provider_selection import (
 from app.analytics.scalar_selection import ScalarProviderSelectionError, resolve_scalar_provider
 from app.analytics.verification import read_activity_verification
 from app.analytics.weight_history import read_weight_history
+from app.expert.context import _Target, _target_for
 from app.expert.contracts import (
     NUTRITION_METRICS,
     ActivityHistoryDay,
@@ -43,13 +45,16 @@ from app.expert.contracts import (
     NutritionDaysQuery,
     NutritionEvidence,
     NutritionValues,
+    TargetHistoryEvidence,
+    TargetHistoryPage,
+    TargetHistoryQuery,
     WeightHistoryDay,
     WeightHistoryEvidence,
     WeightHistoryPage,
     WeightHistoryQuery,
 )
 from app.micronutrients import MICRONUTRIENT_BY_METRIC
-from app.models import User
+from app.models import NutritionTarget, User
 from app.provider_preferences import ACTIVITY_ENERGY_DATA_AREA
 from app.weight import WEIGHT_PROVIDER_SOURCE_TYPE_GROUPS
 
@@ -80,6 +85,10 @@ class MealEvidenceReadInvalid(RuntimeError):
 
 class NutrientCoverageReadInvalid(RuntimeError):
     """The canonical micronutrient reader returned malformed evidence."""
+
+
+class TargetHistoryReadInvalid(RuntimeError):
+    """Stored target intervals or target measurements are malformed."""
 
 
 class MealEvidenceCursorInvalid(ValueError):
@@ -432,5 +441,86 @@ class NutritionExpertReader:
         return ActivityHistoryPage(
             start=query.start, end=query.end, timezone=self._owner.timezone,
             selected_provider=selection.provider_key, days=tuple(days), evidence=tuple(evidence),
+            next_after=end if end < query.end else None,
+        )
+
+    def get_target_history(self, query: TargetHistoryQuery) -> TargetHistoryPage:
+        if not self._owner.is_active:
+            raise ExpertAccessDenied("account is inactive")
+        start = query.start if query.after is None else query.after + timedelta(days=1)
+        end = start + timedelta(days=min(query.page_size - 1, (query.end - start).days))
+
+        # Find at most one canonical winning interval start per requested day.
+        # This handles overlapping legacy intervals (an older long interval can
+        # become effective again after a newer short interval expires) without
+        # loading all account history. No activity, water, or target-weight
+        # columns are selected.
+        winning_starts = [
+            select(func.max(NutritionTarget.valid_from)).where(
+                NutritionTarget.user_id == self._owner.id,
+                NutritionTarget.valid_from <= start + timedelta(days=offset),
+                or_(
+                    NutritionTarget.valid_to.is_(None),
+                    NutritionTarget.valid_to > start + timedelta(days=offset),
+                ),
+            ).scalar_subquery()
+            for offset in range((end - start).days + 1)
+        ]
+        rows = list(self._db.execute(select(
+            NutritionTarget.valid_from,
+            NutritionTarget.valid_to,
+            NutritionTarget.calories_kcal,
+            NutritionTarget.maintenance_kcal,
+            NutritionTarget.protein_g,
+            NutritionTarget.carbs_g,
+            NutritionTarget.fat_g,
+            NutritionTarget.fiber_g,
+        ).where(
+            NutritionTarget.user_id == self._owner.id,
+            or_(*(NutritionTarget.valid_from == winner for winner in winning_starts)),
+        ).order_by(NutritionTarget.valid_from)))
+        targets: list[_Target] = []
+        for row in rows:
+            if (
+                type(row.valid_from) is not date
+                or (row.valid_to is not None and type(row.valid_to) is not date)
+                or (row.valid_to is not None and row.valid_to <= row.valid_from)
+            ):
+                raise TargetHistoryReadInvalid("target interval is malformed")
+            values = (
+                row.calories_kcal, row.maintenance_kcal, row.protein_g,
+                row.carbs_g, row.fat_g, row.fiber_g,
+            )
+            if any(value is not None and (not isinstance(value, Decimal) or not value.is_finite()) for value in values):
+                raise TargetHistoryReadInvalid("target measurement is malformed")
+            if row.calories_kcal is None or row.protein_g is None:
+                raise TargetHistoryReadInvalid("required target measurement is missing")
+            if (
+                row.calories_kcal <= 0
+                or (row.maintenance_kcal is not None and row.maintenance_kcal <= 0)
+                or row.protein_g < 0
+                or any(value is not None and value < 0 for value in (row.carbs_g, row.fat_g, row.fiber_g))
+            ):
+                raise TargetHistoryReadInvalid("target measurement is inconsistent")
+            targets.append(_Target(row.valid_from, row.valid_to, *values))
+
+        days = []
+        evidence = []
+        for offset in range((end - start).days + 1):
+            current_day = start + timedelta(days=offset)
+            target = _target_for(targets, current_day)
+            evidence_id = None
+            if target is not None:
+                evidence_id = f"targets:{current_day.isoformat()}:base"
+                evidence.append(TargetHistoryEvidence(
+                    id=evidence_id, date=current_day, valid_from=target.valid_from, valid_to=target.valid_to,
+                    calories_kcal=target.calories_kcal, maintenance_kcal=target.maintenance_kcal,
+                    protein_g=target.protein_g, carbs_g=target.carbs_g,
+                    fat_g=target.fat_g, fiber_g=target.fiber_g,
+                ))
+            days.append({"date": current_day, "evidence_id": evidence_id})
+        return TargetHistoryPage(
+            start=start, end=end, timezone=self._owner.timezone,
+            days=tuple(days), evidence=tuple(evidence),
             next_after=end if end < query.end else None,
         )
