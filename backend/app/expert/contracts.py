@@ -51,6 +51,88 @@ class NutritionDaysQuery(ExpertContract):
         return self
 
 
+class PeriodSummaryQuery(ExpertContract):
+    """One bounded inclusive account-local period summary."""
+
+    start: date = Field(description="Inclusive first account-local calendar date.")
+    end: date = Field(description="Inclusive last date; at most 365 calendar days.")
+
+    @model_validator(mode="after")
+    def bounded_range(self) -> PeriodSummaryQuery:
+        if self.start > self.end or (self.end - self.start).days >= MAX_NUTRITION_RANGE_DAYS:
+            raise ValueError("nutrition date range must contain 1 to 365 days")
+        return self
+
+
+class PeriodSummaryMetric(ExpertContract):
+    metric: NutritionMetric
+    count: int = Field(ge=0)
+    total: Measurement | None = Field(repr=False)
+    mean: Measurement | None = Field(repr=False)
+    unit: Literal["kcal", "g"]
+
+    @model_validator(mode="after")
+    def consistent_empty_aggregate(self) -> PeriodSummaryMetric:
+        if (self.count == 0) != (self.total is None and self.mean is None):
+            raise ValueError("empty summary metrics must have null aggregates")
+        if self.count > 0 and (self.total is None or self.mean is None):
+            raise ValueError("recorded summary metrics require aggregates")
+        if (self.metric == "dietary_energy_kcal") != (self.unit == "kcal"):
+            raise ValueError("summary metric unit is invalid")
+        return self
+
+
+class PeriodSummaryEvidence(ExpertContract):
+    id: str = Field(max_length=100, description="Reference scoped to this read.")
+    metric: NutritionMetric
+    count: int = Field(ge=0)
+    total: Measurement | None = Field(repr=False)
+    mean: Measurement | None = Field(repr=False)
+    unit: Literal["kcal", "g"]
+
+
+class PeriodSummaryProvider(ExpertContract):
+    provider_key: str
+    days_with_data: int = Field(ge=1)
+
+
+class PeriodSummaryPage(ExpertContract):
+    start: date
+    end: date
+    timezone: str
+    calendar_days: int = Field(ge=1, le=MAX_NUTRITION_RANGE_DAYS)
+    nutrition_days_with_data: int = Field(ge=0, le=MAX_NUTRITION_RANGE_DAYS)
+    metrics: tuple[PeriodSummaryMetric, ...] = Field(min_length=7, max_length=7)
+    providers: tuple[PeriodSummaryProvider, ...] = Field(max_length=MAX_NUTRITION_RANGE_DAYS)
+    evidence: tuple[PeriodSummaryEvidence, ...] = Field(min_length=7, max_length=7, repr=False)
+
+    @model_validator(mode="after")
+    def bounded_evidence_period(self) -> PeriodSummaryPage:
+        expected_days = (self.end - self.start).days + 1
+        if self.calendar_days != expected_days or not 1 <= expected_days <= MAX_NUTRITION_RANGE_DAYS:
+            raise ValueError("summary calendar period is invalid")
+        provider_keys = tuple(item.provider_key for item in self.providers)
+        provider_days = sum(item.days_with_data for item in self.providers)
+        if (
+            len(set(provider_keys)) != len(provider_keys)
+            or not self.nutrition_days_with_data <= provider_days <= self.calendar_days
+            or any(item.count > self.nutrition_days_with_data for item in self.metrics)
+        ):
+            raise ValueError("summary coverage counts are invalid")
+        if tuple(item.metric for item in self.metrics) != NUTRITION_METRICS:
+            raise ValueError("summary metrics are invalid")
+        if tuple(item.metric for item in self.evidence) != NUTRITION_METRICS:
+            raise ValueError("summary evidence is invalid")
+        if any(
+            evidence.id != f"nutrition:summary:{self.start.isoformat()}:{self.end.isoformat()}:{metric}"
+            or (evidence.metric, evidence.count, evidence.total, evidence.mean, evidence.unit)
+            != (metric, summary.count, summary.total, summary.mean, summary.unit)
+            for metric, summary, evidence in zip(NUTRITION_METRICS, self.metrics, self.evidence, strict=True)
+        ):
+            raise ValueError("summary evidence does not match its metric")
+        return self
+
+
 MICRONUTRIENT_METRICS = tuple(item.metric_type for item in MICRONUTRIENTS)
 
 

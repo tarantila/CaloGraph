@@ -26,6 +26,7 @@ from app.expert.contracts import (
     MealEvidencePage,
     NutrientCoveragePage,
     NutritionDaysPage,
+    PeriodSummaryPage,
     TargetHistoryPage,
     WeightHistoryPage,
 )
@@ -101,13 +102,14 @@ def _success_payload(result: ToolSuccess, ordinal: int) -> tuple[dict[str, objec
         raise ValueError
     page_type: (
         type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-        | type[NutrientCoveragePage] | type[TargetHistoryPage]
+        | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage]
     ) = (
         NutritionDaysPage if isinstance(checked.payload, NutritionDaysPage)
         else WeightHistoryPage if isinstance(checked.payload, WeightHistoryPage)
         else ActivityHistoryPage if isinstance(checked.payload, ActivityHistoryPage)
         else MealEvidencePage if isinstance(checked.payload, MealEvidencePage)
         else TargetHistoryPage if isinstance(checked.payload, TargetHistoryPage)
+        else PeriodSummaryPage if isinstance(checked.payload, PeriodSummaryPage)
         else NutrientCoveragePage
     )
     page = page_type.model_validate(checked.payload.model_dump(mode="python", warnings=False), strict=True)
@@ -164,7 +166,7 @@ def _result_output(
     try:
         expected_page: (
             type[NutritionDaysPage] | type[WeightHistoryPage] | type[ActivityHistoryPage] | type[MealEvidencePage]
-            | type[NutrientCoveragePage] | type[TargetHistoryPage]
+            | type[NutrientCoveragePage] | type[TargetHistoryPage] | type[PeriodSummaryPage]
         )
         if expected_tool == "get_nutrition_days":
             expected_page = NutritionDaysPage
@@ -178,6 +180,8 @@ def _result_output(
             expected_page = NutrientCoveragePage
         elif expected_tool == "get_target_history":
             expected_page = TargetHistoryPage
+        elif expected_tool == "get_period_summary":
+            expected_page = PeriodSummaryPage
         else:
             raise ValueError
         if not isinstance(result.payload, expected_page):
