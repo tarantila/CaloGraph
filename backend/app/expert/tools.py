@@ -28,6 +28,8 @@ from app.expert.contracts import (
     NutrientCoverageQuery,
     NutritionDaysPage,
     NutritionDaysQuery,
+    PeriodSummaryPage,
+    PeriodSummaryQuery,
     TargetHistoryPage,
     TargetHistoryQuery,
     WeightHistoryPage,
@@ -42,6 +44,7 @@ from app.expert.service import (
     MealEvidenceReadInvalid,
     NutrientCoverageReadInvalid,
     NutritionExpertReader,
+    PeriodSummaryReadInvalid,
     TargetHistoryReadInvalid,
     WeightHistoryProviderUnavailable,
     WeightHistoryReadInvalid,
@@ -71,7 +74,7 @@ class _ToolContract(BaseModel):
 class ToolSuccess(_ToolContract):
     status: Literal["success"] = "success"
     call_id: str = Field(min_length=1, max_length=128)
-    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage = Field(repr=False)
+    payload: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage = Field(repr=False)
 
 
 class ToolFailure(_ToolContract):
@@ -96,6 +99,17 @@ def tool_catalog(
                 "Dates are inclusive and account-local; continue with next_after."
             ),
             parameters=NutritionDaysQuery.model_json_schema(),
+        ))
+        tools.append(AIToolDefinition(
+            name="get_period_summary",
+            description=(
+                "Summarize recorded daily totals for seven core nutrition metrics over an inclusive "
+                "account-local date range of at most 365 days. Counts include only days with a recorded "
+                "metric value; explicit zero is recorded. Provider coverage counts canonical days with "
+                "a selected winner. Missing values are not estimates, and this summary does not assess "
+                "diary completeness, nutrition targets, adequacy, or deficiency."
+            ),
+            parameters=PeriodSummaryQuery.model_json_schema(),
         ))
         tools.append(AIToolDefinition(
             name="get_nutrient_coverage",
@@ -184,6 +198,7 @@ class NutritionExpertToolExecutor:
         call_id = validated_call.call_id
         if validated_call.name not in {
             "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence", "get_nutrient_coverage", "get_target_history",
+        "get_period_summary",
         }:
             return _failure(call_id, "unknown_tool")
 
@@ -195,9 +210,11 @@ class NutritionExpertToolExecutor:
             )
             if not isinstance(parsed, dict):
                 return _failure(call_id, "invalid_arguments")
-            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery | TargetHistoryQuery
+            query: NutrientCoverageQuery | NutritionDaysQuery | WeightHistoryQuery | ActivityHistoryQuery | MealEvidenceQuery | TargetHistoryQuery | PeriodSummaryQuery
             if validated_call.name == "get_nutrition_days":
                 query = NutritionDaysQuery.model_validate_json(validated_call.arguments_json, strict=True)
+            elif validated_call.name == "get_period_summary":
+                query = PeriodSummaryQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_meal_evidence":
                 query = MealEvidenceQuery.model_validate_json(validated_call.arguments_json, strict=True)
             elif validated_call.name == "get_nutrient_coverage":
@@ -213,17 +230,20 @@ class NutritionExpertToolExecutor:
 
         try:
             with shared_user_operation(self._db, self._owner_id) as current_owner:
-                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage
+                page: NutritionDaysPage | WeightHistoryPage | ActivityHistoryPage | MealEvidencePage | NutrientCoveragePage | TargetHistoryPage | PeriodSummaryPage
                 preferences = ExpertPreferencesService(
                     self._db, owner=current_owner,
                 ).get(_operation_locked=True)
-                if validated_call.name == "get_nutrition_days":
+                if validated_call.name in {"get_nutrition_days", "get_period_summary"}:
                     if "nutrition" not in preferences.data_domains:
                         return _failure(call_id, "nutrition_disabled")
-                    assert isinstance(query, NutritionDaysQuery)
-                    page = NutritionExpertReader(
-                        self._db, owner=current_owner,
-                    ).get_nutrition_days(query)
+                    reader = NutritionExpertReader(self._db, owner=current_owner)
+                    if validated_call.name == "get_period_summary":
+                        assert isinstance(query, PeriodSummaryQuery)
+                        page = reader.get_period_summary(query)
+                    else:
+                        assert isinstance(query, NutritionDaysQuery)
+                        page = reader.get_nutrition_days(query)
                 elif validated_call.name == "get_weight_history":
                     if "weight" not in preferences.data_domains:
                         return _failure(call_id, "weight_disabled")
@@ -284,6 +304,8 @@ class NutritionExpertToolExecutor:
         except MealEvidenceReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except NutrientCoverageReadInvalid:
+            return _failure(call_id, "provider_not_ready")
+        except PeriodSummaryReadInvalid:
             return _failure(call_id, "provider_not_ready")
         except TargetHistoryReadInvalid:
             return _failure(call_id, "provider_not_ready")

@@ -26,7 +26,7 @@ from app.analytics.provider_selection import (
 from app.analytics.scalar_selection import ScalarProviderSelectionError, resolve_scalar_provider
 from app.analytics.verification import read_activity_verification
 from app.analytics.weight_history import read_weight_history
-from app.expert.context import _Target, _target_for
+from app.expert.context import _aggregate_range, _Target, _target_for
 from app.expert.contracts import (
     NUTRITION_METRICS,
     ActivityHistoryDay,
@@ -45,6 +45,11 @@ from app.expert.contracts import (
     NutritionDaysQuery,
     NutritionEvidence,
     NutritionValues,
+    PeriodSummaryEvidence,
+    PeriodSummaryMetric,
+    PeriodSummaryPage,
+    PeriodSummaryProvider,
+    PeriodSummaryQuery,
     TargetHistoryEvidence,
     TargetHistoryPage,
     TargetHistoryQuery,
@@ -85,6 +90,10 @@ class MealEvidenceReadInvalid(RuntimeError):
 
 class NutrientCoverageReadInvalid(RuntimeError):
     """The canonical micronutrient reader returned malformed evidence."""
+
+
+class PeriodSummaryReadInvalid(RuntimeError):
+    """The canonical nutrition reader returned malformed summary evidence."""
 
 
 class TargetHistoryReadInvalid(RuntimeError):
@@ -143,6 +152,86 @@ class NutritionExpertReader:
             days=tuple(days), evidence=tuple(evidence),
             next_after=end if end < query.end else None,
         )
+
+    def get_period_summary(self, query: PeriodSummaryQuery) -> PeriodSummaryPage:
+        if not self._owner.is_active:
+            raise ExpertAccessDenied("account is inactive")
+        selection = resolve_nutrition_provider(
+            self._db, user_id=self._owner.id, include_analysis_demo=True,
+        )
+        if selection is None:
+            raise NutritionProviderUnavailable("no readable nutrition provider")
+        try:
+            canonical = read_analysis_nutrition(
+                self._db, user_id=self._owner.id, selection=selection,
+                start=query.start, end=query.end, include_meals=False,
+            )
+        except AnalysisNutritionReadError as exc:
+            raise PeriodSummaryReadInvalid("canonical nutrition summary is invalid") from exc
+
+        calendar_days = (query.end - query.start).days + 1
+        canonical_days = getattr(canonical, "days", None)
+        selected_provider = getattr(canonical, "selected_provider", None)
+        if (
+            getattr(canonical, "start_date", None) != query.start
+            or getattr(canonical, "end_date", None) != query.end
+            or type(getattr(canonical, "period_days", None)) is not int
+            or canonical.period_days != calendar_days
+            or not isinstance(canonical_days, (tuple, list))
+            or len(canonical_days) != calendar_days
+            or getattr(selected_provider, "provider_key", None) != selection.provider_key
+        ):
+            raise PeriodSummaryReadInvalid("canonical nutrition summary period is invalid")
+        allowed_providers = {
+            provider_key for provider_key, _ in (
+                selection.provider_sources or ((selection.provider_key, selection.source_instance_id),)
+            )
+        }
+        expected_dates = tuple(query.start + timedelta(days=offset) for offset in range(calendar_days))
+        raw_days: dict[date, tuple[str | None, dict[str, Decimal | None], tuple[str, ...]]] = {}
+        for day, expected_date in zip(canonical_days, expected_dates, strict=True):
+            if (
+                type(getattr(day, "date", None)) is not date
+                or getattr(day, "date", None) != expected_date
+                or any(not hasattr(day, metric) for metric in NUTRITION_METRICS)
+                or (getattr(day, "provider_key", None) is not None and (
+                    type(day.provider_key) is not str or day.provider_key not in allowed_providers
+                ))
+            ):
+                raise PeriodSummaryReadInvalid("canonical nutrition summary day is invalid")
+            values: dict[str, Decimal | None] = {}
+            for metric in NUTRITION_METRICS:
+                value = getattr(day, metric)
+                if value is not None and (not isinstance(value, Decimal) or not value.is_finite()):
+                    raise PeriodSummaryReadInvalid("canonical nutrition summary value is invalid")
+                values[metric] = value
+            provider_key = getattr(day, "provider_key", None)
+            if provider_key is None and any(value is not None for value in values.values()):
+                raise PeriodSummaryReadInvalid("canonical nutrition summary has values without a provider")
+            raw_days[expected_date] = (provider_key, values, ())
+
+        try:
+            _calendar_count, nutrition_days, aggregates, providers, *_ = _aggregate_range(
+                raw_days, query.start, query.end, [],
+            )
+            metric_results = tuple(PeriodSummaryMetric(
+                metric=item.metric, count=item.count, total=item.total, mean=item.mean,
+                unit="kcal" if item.metric == "dietary_energy_kcal" else "g",
+            ) for item in aggregates)
+            provider_results = tuple(PeriodSummaryProvider(
+                provider_key=item.provider_key, days_with_data=item.days_with_data,
+            ) for item in providers if item.days_with_data > 0)
+            evidence = tuple(PeriodSummaryEvidence(
+                id=f"nutrition:summary:{query.start.isoformat()}:{query.end.isoformat()}:{item.metric}",
+                metric=item.metric, count=item.count, total=item.total, mean=item.mean, unit=item.unit,
+            ) for item in metric_results)
+            return PeriodSummaryPage(
+                start=query.start, end=query.end, timezone=self._owner.timezone,
+                calendar_days=calendar_days, nutrition_days_with_data=nutrition_days,
+                metrics=metric_results, providers=provider_results, evidence=evidence,
+            )
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise PeriodSummaryReadInvalid("canonical nutrition summary aggregate is invalid") from exc
 
     def get_meal_evidence(self, query: MealEvidenceQuery) -> MealEvidencePage:
         if not self._owner.is_active:

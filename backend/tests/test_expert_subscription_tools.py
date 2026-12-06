@@ -31,6 +31,7 @@ from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.expert.chat_contracts import AnswerFinding, ExpertAnswer
 from app.expert.contracts import (
+    NUTRITION_METRICS,
     ActivityHistoryDay,
     ActivityHistoryEvidence,
     ActivityHistoryPage,
@@ -43,6 +44,10 @@ from app.expert.contracts import (
     NutritionDaysPage,
     NutritionEvidence,
     NutritionValues,
+    PeriodSummaryEvidence,
+    PeriodSummaryMetric,
+    PeriodSummaryPage,
+    PeriodSummaryProvider,
     TargetHistoryDay,
     TargetHistoryEvidence,
     TargetHistoryPage,
@@ -316,6 +321,65 @@ def test_native_nutrient_coverage_tool_round_accepts_only_actual_evidence(
         )
 
 
+def test_period_summary_success_payload_uses_only_actual_run_local_evidence() -> None:
+    result, snapshot = expert_tools._success_payload(
+        ToolSuccess(call_id="summary-call", payload=_period_summary_page()), 4,
+    )
+    evidence = next(item for item in snapshot["evidence"] if item["metric"] == "protein_g")
+    assert evidence["id"] == "nutrition:tool:4:summary:2026-01-02:2026-01-02:protein_g"
+    assert evidence["total"] == "2.5"
+    assert not {"days", "meals", "targets"} & set(snapshot)
+    assert result["payload"]["evidence"] == snapshot["evidence"]
+
+
+def test_native_period_summary_round_records_bounded_live_evidence(monkeypatch) -> None:
+    grant = _grant()
+    sends, authorized = [], []
+
+    def native_turn(grant, request, timeout):
+        sends.append(request)
+        assert "get_period_summary" in {item.name for item in request.tools}
+        if len(sends) == 1:
+            call = AIToolCall(
+                call_id="summary-call", name="get_period_summary",
+                arguments_json='{"start":"2026-01-02","end":"2026-01-02"}',
+            )
+            return ToolTurnResult(
+                model_id=request.request.model_id, calls=(call,),
+                provider_state=AIProviderState(
+                    provider=ProviderKind.CHATGPT_PLAN, model_id=request.request.model_id,
+                    payload_json=json.dumps({
+                        "version": 1, "owner": str(grant.user_id),
+                        "connection": str(grant.connection_id),
+                        "credential_version": grant.credential_version,
+                        "model": request.request.model_id,
+                        "items": [{
+                            "id": "summary-item", "type": "function_call", "status": "completed",
+                            "call_id": call.call_id, "name": call.name,
+                            "arguments": call.arguments_json,
+                        }],
+                    }),
+                ),
+            )
+        output = json.loads(request.exchanges[0].outputs[0].content)
+        assert len(output["payload"]["evidence"]) == 7
+        assert "days" not in output["payload"] and "meals" not in output["payload"]
+        return ToolTurnResult(model_id=request.request.model_id, final=_success())
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    final, evidence_ids = expert_tools.execute_subscription_tool_turns(
+        grant, _loop_request(), timeout_seconds=30,
+        authorize_send=lambda snapshots: authorized.append(snapshots),
+        authorize_read=lambda: None,
+        execute_call=lambda call: ToolSuccess(call_id=call.call_id, payload=_period_summary_page()),
+    )
+    assert final.finish_reason == FinishReason.SUCCESS
+    assert len(sends) == 2
+    assert len(evidence_ids) == 7
+    assert all(item.startswith("nutrition:tool:1:summary:") for item in evidence_ids)
+    assert len(authorized) == 2 and len(authorized[1]) == 1
+
+
 def test_meal_name_preference_change_after_read_prevents_resend_and_persistence(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -526,6 +590,26 @@ def _nutrient_coverage_page() -> NutrientCoveragePage:
             coverage_percent=Decimal("100"), mean_recorded=Decimal("12.345"),
             contributors=(NutrientCoverageContributor(provider_key="apple_health", days_with_data=1),),
         ),),
+    )
+
+
+def _period_summary_page() -> PeriodSummaryPage:
+    start = end = date(2026, 1, 2)
+    metrics = tuple(PeriodSummaryMetric(
+        metric=metric, count=(1 if metric == "protein_g" else 0),
+        total=(Decimal("2.5") if metric == "protein_g" else None),
+        mean=(Decimal("2.5") if metric == "protein_g" else None),
+        unit="kcal" if metric == "dietary_energy_kcal" else "g",
+    ) for metric in NUTRITION_METRICS)
+    evidence = tuple(PeriodSummaryEvidence(
+        id=f"nutrition:summary:{start}:{end}:{item.metric}", metric=item.metric,
+        count=item.count, total=item.total, mean=item.mean, unit=item.unit,
+    ) for item in metrics)
+    return PeriodSummaryPage(
+        start=start, end=end, timezone="Europe/Berlin", calendar_days=1,
+        nutrition_days_with_data=1, metrics=metrics,
+        providers=(PeriodSummaryProvider(provider_key="apple_health", days_with_data=1),),
+        evidence=evidence,
     )
 
 
@@ -858,7 +942,7 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
         sent.append(turn_request)
         assert [tool.name for tool in turn_request.tools] == (
             ["get_weight_history"] if domains == ("weight",)
-            else ["get_nutrition_days", "get_nutrient_coverage", "get_weight_history"]
+            else ["get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_weight_history"]
         )
         if len(sent) == 1:
             weight_call = AIToolCall(
@@ -995,7 +1079,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
     def native_turn(grant, turn_request, _timeout):
         sent.append(turn_request)
         expected_tools = ["get_activity_history"] if domains == ("activity",) else [
-            "get_nutrition_days", "get_nutrient_coverage", "get_activity_history",
+            "get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_activity_history",
         ]
         assert [tool.name for tool in turn_request.tools] == expected_tools
         if len(sent) == 1:
@@ -1055,7 +1139,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
         assert outcome.error_code == "invalid_evidence"
 
 
-@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_nutrient_coverage", "get_target_history"])
+@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_period_summary", "get_nutrient_coverage", "get_target_history"])
 @pytest.mark.parametrize("change", ["cancel", "revoke", "preferences", "disconnect", "model", "timezone"])
 def test_native_tool_loop_rechecks_authorization_after_first_reply(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str, tool_name: str,
@@ -1216,7 +1300,7 @@ def _call_turn(grant, model_id: str, tool_name: str = "get_nutrition_days") -> T
     )
 
 
-@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_nutrient_coverage"])
+@pytest.mark.parametrize("tool_name", ["get_nutrition_days", "get_nutrient_coverage", "get_period_summary"])
 def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch, tool_name: str,
 ) -> None:
@@ -1238,7 +1322,10 @@ def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
         ))
         return ToolSuccess(
             call_id=call.call_id,
-            payload=_nutrient_coverage_page() if tool_name == "get_nutrient_coverage" else _page(),
+            payload=(
+                _nutrient_coverage_page() if tool_name == "get_nutrient_coverage"
+                else _period_summary_page() if tool_name == "get_period_summary" else _page()
+            ),
         )
 
     monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", read)
@@ -1397,7 +1484,8 @@ def _loop_request() -> GenerationRequest:
 
 
 @pytest.mark.parametrize("tool_name", [
-    "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence", "get_nutrient_coverage",
+    "get_nutrition_days", "get_weight_history", "get_activity_history", "get_meal_evidence",
+    "get_nutrient_coverage", "get_period_summary",
 ])
 def test_wrong_typed_tool_result_stops_before_another_send(monkeypatch, tool_name: str) -> None:
     grant = _grant()

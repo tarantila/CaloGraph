@@ -57,6 +57,20 @@ establish diary completeness, nutrient adequacy, deficiency, or supplement need.
 The tool is available whenever the nutrition domain is enabled, independently
 of meal-name permission, and returns no daily series.
 
+`get_period_summary(PeriodSummaryQuery)` summarizes the seven safe core
+nutrition metrics over 1–365 inclusive account-local dates. It returns each
+metric's recorded-day count, total, mean across recorded days, and canonical
+unit, plus calendar-day count, nutrition days with any of those metrics, and
+the actual daily winning-provider coverage. An explicit zero is recorded;
+absent metric values do not enter that metric's count or arithmetic. Nutrition
+days with data counts days with at least one of the seven metrics, while
+provider coverage counts every day with a canonical provider winner, including
+days whose winner has only other nutrients. Neither count establishes diary
+completeness. The bounded summary returns no daily series, meal details,
+targets, profile, weight, or activity and makes no target, adequacy, or
+deficiency assessment. Its seven evidence references are scoped to this live
+read, which is not a cross-call snapshot.
+
 The service composes the existing canonical source selection and nutrition
 reader. One provider owns each whole nutrition day. Missing secondary values
 remain null; a lower-priority provider cannot fill them. Explicit zero remains
@@ -81,7 +95,7 @@ when the captured run preferences include both nutrition and meal names; the
 executor rechecks both under the account-operation lock before reading.
 
 `app.expert.tools.NutritionExpertToolExecutor` is an internal foundation for the
-allowlisted `get_nutrition_days`, `get_activity_history`, `get_meal_evidence`,
+allowlisted `get_nutrition_days`, `get_period_summary`, `get_activity_history`, `get_meal_evidence`,
 `get_nutrient_coverage`, `get_target_history`, and `get_weight_history` reads. Its provider-neutral call/result
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
