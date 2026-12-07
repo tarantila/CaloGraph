@@ -577,17 +577,26 @@ even with generated types.
 
 ## Offline quality evaluations
 
-`tests/test_expert_evaluations.py` provides synthetic scenarios and deterministic
-expectations for weekend differences without invented plateaus, low
-micronutrient coverage without deficiency diagnoses, and missing fiber without
-provider blending. It checks a bounded semantic assertion format against allowed
-evidence and required/forbidden findings using the Fake Provider.
+`tests/test_expert_evaluations.py` checks deterministic expectations for weekend
+differences without invented plateaus, low micronutrient coverage without
+deficiency diagnoses, and missing fiber without provider blending. Its Fake
+Provider exercises a bounded assertion evaluator; this is a fixture-level
+structural check, not an assessment of model reasoning or unstructured prose.
 
-These tests validate the evaluator and fixtures, not real model reasoning or
-unstructured prose. A later adapter must map actual validated model output into
-the same expectations. Live-provider evaluations remain separate, optional,
-credential-gated and synthetic-only. Canonical reader regressions independently
-verify the underlying values, missingness and ownership.
+`tests/test_expert_evaluation_runs.py` additionally uses the synthetic Analysis
+Demo seed and the real `ContextBuilder`, canonical database readers, run
+execution, evidence allowlist validation and persisted `RunView`. It checks that
+sparse vitamin D coverage retains a recorded zero while other nutrition days
+remain missing, that a finding can cite the matching context evidence after
+persistence, and that forged evidence fails the same execution path closed. A
+separate scenario verifies that the selected whole-day provider can have a
+missing fiber value even when a lower-priority provider has one; the missing
+value is not blended into the winner's day. The generation response is scripted,
+so this verifies context and storage wiring, schema/evidence structure and
+missingness representation only; it does not prove that a live model will
+interpret the evidence correctly or make accurate claims in its prose. Human
+rubric review remains necessary for semantic quality. Live-provider evaluations
+remain separate, optional, credential-gated and synthetic-only.
 
 ## Durable conversation and run resources
 
