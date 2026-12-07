@@ -166,15 +166,21 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
       await expect.poll(() => dot.evaluate(element => getComputedStyle(element).opacity), { intervals: [50, 100, 150] }).not.toBe(initial.opacity)
       if (reducedMotion === 'reduce') expect(await dot.evaluate(element => getComputedStyle(element).transform)).toBe('none')
     }
+    const followup = 'Eine Rückfrage während die Antwort läuft'
+    await page.locator('textarea').fill(followup)
+    await page.locator('textarea').press('Enter')
+    await expect(page.locator('textarea')).toHaveValue(followup)
     expect(runRequests).toHaveLength(2)
   } finally {
     await page.unroute(pendingHistory)
     await page.unroute(pendingRun)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }
-  await page.reload()
   await expect(page.locator('.typing-indicator')).toHaveCount(0)
   await expect(page.locator('.answer-text')).toHaveCount(2)
+  await expect(page.locator('textarea')).toHaveValue('Eine Rückfrage während die Antwort läuft')
+  await expect(page.locator('.composer-send')).toBeEnabled()
+  expect(runRequests).toHaveLength(2)
 
   await page.locator('textarea').fill('synthetische Zeile')
   await page.locator('textarea').press('Shift+Enter')

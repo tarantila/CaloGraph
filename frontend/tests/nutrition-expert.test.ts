@@ -598,11 +598,23 @@ describe('Nutrition Expert chat', () => {
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Opening question')
       expect(wrapper.get('.typing-indicator[role="status"] .sr-only').text()).toBe('Preparing your data …')
       expect(wrapper.get('.typing-dots').attributes('aria-hidden')).toBe('true')
+      const followup = 'A follow-up while the answer is running'
+      await wrapper.get('textarea').setValue(followup)
+      expect(wrapper.get('textarea').element).toHaveProperty('disabled', false)
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      expect(delivered).toHaveLength(1)
+      expect(writes().filter(([path]) => /\/turns\//.test(String(path)))).toHaveLength(1)
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(wrapper.get('#expert-conversation-title').text()).toBe('Protein intake over time')
       expect(wrapper.get('.answer-text').text()).toBe('Synthetic completed answer')
       expect(wrapper.find('.typing-indicator').exists()).toBe(false)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', followup)
+      expect(wrapper.get('.composer-send').attributes('disabled')).toBeUndefined()
       expect(delivered).toHaveLength(1)
+      await wrapper.get('form').trigger('submit'); await flushPromises()
+      expect(delivered).toHaveLength(2)
+      expect(delivered[1]!.message).toBe(followup)
     } finally {
       wrapper.unmount()
       vi.useRealTimers()
@@ -772,6 +784,7 @@ describe('Nutrition Expert chat', () => {
     const implementation = apiMock.getMockImplementation()!
     let statusReads = 0
     const pendingStatus: { reject?: (failure: unknown) => void } = {}
+    const pendingCancel: { resolve?: (result: RunView) => void } = {}
     apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
       if (/\/turns\//.test(path) && options?.method === 'PUT') {
         const result = await implementation(path, options) as RunView
@@ -782,7 +795,7 @@ describe('Nutrition Expert chat', () => {
       if (path.endsWith('/cancel') && options?.method === 'PUT') {
         const cancelled: RunView = { ...turns[0]!, state: 'cancelled', answer: null }
         turns = [cancelled]
-        return cancelled
+        return new Promise(resolve => { pendingCancel.resolve = resolve })
       }
       if (/^\/expert\/runs\/[^/]+$/.test(path)) {
         statusReads++
@@ -798,7 +811,15 @@ describe('Nutrition Expert chat', () => {
       await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(statusReads).toBe(1)
+      await wrapper.get('textarea').setValue('Draft retained during cancellation')
       await wrapper.get('button[aria-label="Cancel response"]').trigger('click'); await flushPromises()
+      expect(wrapper.get('textarea').element).toHaveProperty('disabled', true)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft retained during cancellation')
+      expect(delivered).toHaveLength(1)
+      pendingCancel.resolve?.({ ...turns[0]!, state: 'cancelled', answer: null })
+      await flushPromises()
+      expect(wrapper.get('textarea').element).toHaveProperty('disabled', false)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft retained during cancellation')
       pendingStatus.reject?.(new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy'))
       await flushPromises()
       await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
@@ -806,6 +827,7 @@ describe('Nutrition Expert chat', () => {
       expect(wrapper.text()).not.toContain('The status could not be loaded')
       expect(writes().filter(([path, options]) => options?.method === 'PUT' && String(path).endsWith('/cancel'))).toHaveLength(1)
       expect(delivered).toHaveLength(1)
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft retained during cancellation')
     } finally {
       wrapper.unmount()
       vi.useRealTimers()
