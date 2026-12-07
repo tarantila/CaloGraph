@@ -42,18 +42,22 @@ Current runtime images are independently subject to the strict CI Trivy gate.
 
 ## Image validation and publication
 
-Pull requests and pushes to `main` receive only read access in the quality
-jobs. GitHub builds both runtime targets locally, scans the OS and application
-packages with Trivy, emits SPDX JSON SBOMs, and then runs browser and
-production-smoke tests against those exact prebuilt images.
+Pull requests and pushes to `main` or `release/*` receive only read access in
+the quality jobs. GitHub builds the three runtime targets locally, scans the OS
+and application packages with Trivy, emits SPDX JSON SBOMs, and runs browser
+and production-smoke tests against those exact prebuilt images.
 
-Only a successful push to `main` starts the separate publication job with
-package and attestation permissions. Releases are started manually through the
-trusted `workflow_dispatch` workflow from `main`. Release versions must exactly
-match the backend, frontend, and changelog versions. Main CI builds and tests
-the candidate once; the release workflow only accepts that successful Main-CI
-run and its attested immutable digests before promoting them. It does not
-rebuild or retest release images.
+Successful pushes to `main` or a single-level `release/*` branch may start the
+separate immutable-image publication job with package and attestation
+permissions. Only `main` promotes verified digests to `edge`; release branches
+never update that tag. Pull requests do not publish images.
+
+Releases are started manually through the trusted `workflow_dispatch` workflow
+from `main` or the selected single-level release branch. Release versions must
+exactly match the backend, frontend, and changelog versions. The release
+workflow requires a successful push CI run for the exact commit on that same
+source branch, plus matching provenance and SPDX attestations for the immutable
+image digests. It does not rebuild or retest release images.
 
 Published names and tags are:
 
@@ -89,7 +93,7 @@ releases uses the repository secret `CALOGRAPH_RELEASE_TOKEN`. It is a
 repository-specific fine-grained personal access token with the minimum
 required repository permission `Contents: Read and write`.
 
-`GITHUB_TOKEN` remains responsible for checkout, Main-CI and supply-chain
+`GITHUB_TOKEN` remains responsible for checkout, source-branch CI and supply-chain
 read checks, attestations, GHCR login, and image promotion. The release secret
 is used only to create the annotated tag and GitHub release. A missing release
 secret, or one not belonging to `tarantila`, fails the workflow before any
@@ -98,9 +102,10 @@ documented.
 Repository hardening should additionally protect `v*` tags with a ruleset that
 restricts updates and deletions. This is not a release-workflow trust-boundary
 requirement after the release flow was changed to `workflow_dispatch`, because
-the workflow is accepted only from `refs/heads/main`. Protecting `main` with
-required checks is also recommended so the trusted release scripts remain
-reviewed and stable. GitHub Repository/Organization Immutable Releases must
+the workflow is accepted only from `main` or a selected single-level
+`release/*` branch, with a matching workflow ref. Protecting those source
+branches with required checks is also recommended so the trusted release
+scripts remain reviewed and stable. GitHub Repository/Organization Immutable Releases must
 remain enabled; the release workflow verifies `.immutable == true` for existing
 and newly created releases. Neither repository rule is changed automatically.
 
