@@ -1,6 +1,5 @@
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -214,9 +213,10 @@ def test_personal_profile_rejects_unknown_fields(
 def test_personal_profile_accepts_today_and_past_but_rejects_future_birth_date(
     client: TestClient,
     user: User,
+    freeze_user_local_day,
 ) -> None:
+    local_today = freeze_user_local_day(settings_api)
     csrf = _login(client)
-    local_today = datetime.now(ZoneInfo(user.timezone)).date()
 
     for accepted in (local_today, date(1900, 1, 1)):
         response = _put_profile(client, csrf, {"birth_date": accepted.isoformat()})

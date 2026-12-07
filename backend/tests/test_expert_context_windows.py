@@ -278,17 +278,17 @@ def test_window_today_uses_account_local_date_and_disabled_nutrition_skips_reads
 
 
 def test_record_free_scalar_domains_have_no_windows_and_chat_skips_them(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, freeze_user_local_day,
 ) -> None:
     preferences = ExpertPreferencesView(
         data_domains=("weight", "activity"), include_meal_names=False, configuration_version=1,
     )
+    today = freeze_user_local_day(context_module)
     analysis_context = context_module.ContextBuilder(db, user, include_check_in_windows=True).build(preferences)
     assert analysis_context.weight_status == analysis_context.activity_status == "no_records"
     assert analysis_context.weight_check_in_windows == analysis_context.activity_check_in_windows == ()
 
     chat_builder = context_module.ContextBuilder(db, user)
-    today = date.today()
     monkeypatch.setattr(chat_builder, "_weight_history", lambda *_: (today, ((today, Decimal("10")),), {today: "synthetic"}))
     monkeypatch.setattr(chat_builder, "_activity_history", lambda *_: (today, ((today, Decimal("20")),), {today: "synthetic"}))
     monkeypatch.setattr(context_module, "_scalar_check_in_windows", lambda *a, **k: pytest.fail("chat scalar windows are disabled"))

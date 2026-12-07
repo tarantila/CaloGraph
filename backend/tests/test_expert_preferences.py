@@ -199,11 +199,11 @@ def test_targets_enabled_does_not_read_activity_or_expose_activity_budget(
 
 
 def test_context_reads_full_selected_fallback_history_in_bounded_chunks(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, freeze_user_local_day,
 ) -> None:
     import app.expert.context as context_module
 
-    today = date.today()
+    today = freeze_user_local_day(context_module)
     earliest = today - timedelta(days=800)
     apple_source = apple_health_source_instance_id(user.id)
     fallback_source = demo_source_instance_id(user.id)
