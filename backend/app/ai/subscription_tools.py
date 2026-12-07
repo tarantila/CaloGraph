@@ -105,19 +105,24 @@ def _validate_replay_item(item: object, offered: set[str]) -> dict[str, Any]:
     if kind == "function_call":
         _call_from_item(item, offered)
     elif kind == "reasoning":
+        reasoning_content = item.get("content")
         if (
-            set(item) - {"id", "type", "status", "summary", "encrypted_content"}
+            set(item) - {"id", "type", "status", "summary", "encrypted_content", "content"}
             or not isinstance(item.get("id"), str) or not 1 <= len(item["id"]) <= 128
             or item.get("status") not in {None, "completed"}
             or not isinstance(item.get("encrypted_content"), str)
             or not 1 <= len(item["encrypted_content"].encode("utf-8")) <= 32_768
             or not isinstance(item.get("summary", []), list) or len(item.get("summary", [])) > 8
+            or ("content" in item and reasoning_content not in (None, []))
         ):
             raise ValueError
         for part in item.get("summary", []):
             if not isinstance(part, dict) or set(part) != {"type", "text"} or part.get("type") != "summary_text" or not isinstance(part.get("text"), str) or len(part["text"].encode("utf-8")) > 2_048:
                 raise ValueError
-        return {key: value for key, value in item.items() if key != "status" or value is not None}
+        return {
+            key: value for key, value in item.items()
+            if (key != "status" or value is not None) and key != "content"
+        }
     elif kind == "message":
         if (
             set(item) - {"id", "type", "role", "status", "phase", "content"}

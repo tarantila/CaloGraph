@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.orm import Session
 
+import app.ai.subscription_tools as subscription_adapter
 import app.expert.runs as runs
 import app.expert.subscription_tools as expert_tools
 from app.ai.connections import ProviderConnectionService
@@ -817,6 +820,99 @@ def test_targets_only_subscription_uses_native_tool_and_actual_target_evidence(
     assert outcome.state == "succeeded"
     assert outcome.answer is not None
     assert outcome.answer.findings[0].evidence_ids == ("targets:tool:1:2026-01-02:base",)
+
+
+@pytest.mark.parametrize("reasoning_content", [None, []])
+def test_execute_run_replays_empty_reasoning_content_through_native_compare_tool(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, reasoning_content,
+) -> None:
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=("nutrition",), include_meal_names=False,
+    ))
+    plan = _plan_connection(db, user)
+    run_id = _queue_for_connection(db, user, plan)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
+    )
+    reads = []
+
+    def read(_self, call):
+        reads.append(call)
+        return ToolSuccess(call_id=call.call_id, payload=_compare_periods_page())
+
+    monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", read)
+    sent: list[dict[str, object]] = []
+    arguments = (
+        '{"baseline_start":"2026-01-02","baseline_end":"2026-01-02",'
+        '"comparison_start":"2026-01-04","comparison_end":"2026-01-04"}'
+    )
+    reasoning = {
+        "id": "reasoning-1", "type": "reasoning", "status": None,
+        "summary": [], "encrypted_content": "opaque-synthetic", "content": reasoning_content,
+    }
+    call = {
+        "id": "function-1", "type": "function_call", "status": "completed",
+        "call_id": "compare-call", "name": "compare_periods", "arguments": arguments,
+    }
+    evidence_id = (
+        "nutrition:tool:1:compare:2026-01-02:2026-01-02:2026-01-04:2026-01-04:protein_g"
+    )
+    final_answer = json.dumps({
+        "text": "Protein was higher in the comparison period.",
+        "findings": [{
+            "kind": "observation", "text": "Mean protein was 2.5 g higher.",
+            "evidence_ids": [evidence_id],
+        }],
+    })
+
+    def response(output: list[dict[str, object]], sequence: int) -> list[bytes]:
+        event = {
+            "type": "response.completed", "sequence_number": sequence,
+            "response": {"id": f"response-{sequence}", "status": "completed", "output": output},
+        }
+        return [b"event: response.completed\ndata: " + json.dumps(event).encode() + b"\n\n"]
+
+    @contextmanager
+    def fake_fetch(_token: str, _workspace: str, body: bytes, *, timeout_seconds: int) -> Iterator[list[bytes]]:
+        sent.append(json.loads(body))
+        assert timeout_seconds <= 60
+        if len(sent) == 1:
+            yield response([reasoning, call], 0)
+        else:
+            yield response([{
+                "id": "message-2", "type": "message", "role": "assistant",
+                "status": "completed", "phase": "final_answer",
+                "content": [{"type": "output_text", "text": final_answer}],
+            }], 1)
+
+    monkeypatch.setattr(subscription_adapter, "fetch_chatgpt_subscription_events", fake_fetch)
+    runs.execute_run(user.id, run_id)
+
+    assert len(sent) == 2
+    assert len(reads) == 1
+    assert reads[0].name == "compare_periods" and reads[0].call_id == "compare-call"
+    normalized_reasoning = {
+        key: value for key, value in reasoning.items()
+        if key != "content" and (key != "status" or value is not None)
+    }
+    replayed_output = json.loads(sent[1]["input"][-1]["output"])
+    assert sent[1]["input"][-3:] == [normalized_reasoning, call, {
+        "type": "function_call_output", "call_id": "compare-call",
+        "output": json.dumps(replayed_output, ensure_ascii=False, separators=(",", ":")),
+    }]
+    assert replayed_output["status"] == "success" and replayed_output["call_id"] == "compare-call"
+    assert replayed_output["payload"]["evidence"][1]["id"].startswith("nutrition:tool:1:compare:")
+    stored = db.get(ExpertRun, (user.id, run_id))
+    assert stored is not None and len(stored.context["tool_reads"]) == 1
+    saved_evidence = next(
+        item for item in stored.context["tool_reads"][0]["evidence"] if item["metric"] == "protein_g"
+    )
+    assert saved_evidence["id"] == evidence_id
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == "succeeded", outcome.error_code
+    assert outcome.answer is not None
+    assert outcome.answer.findings[0].evidence_ids == (evidence_id,)
 
 
 def test_target_read_revocation_prevents_next_send_and_snapshot(
