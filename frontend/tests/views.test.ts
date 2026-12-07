@@ -75,6 +75,14 @@ const user = {
   deactivated_at: null,
   highlight_over_budget: false,
 }
+// Target views use the authenticated account's calendar day, independently of
+// the test runner's timezone. Freeze Date only so Vue's async work stays real.
+function freezeTargetClock(instant = '2026-12-07T23:30:00Z', timezone = user.timezone) {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(instant))
+  useAuthStore().user = { ...user, timezone }
+}
+
 let originalWindowXMLHttpRequest: typeof XMLHttpRequest | null = null
 
 function stubImportRequest() {
@@ -2324,9 +2332,8 @@ describe('main views', () => {
   })
 
   it('keeps budgets and account settings separate and clears an optional target', async () => {
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
+    freezeTargetClock()
+    const today = '2026-12-08'
     const currentTarget = { id: 'target', valid_from: today, valid_to: null, calories_kcal: '2100.000', maintenance_kcal: '2600.000', protein_g: '140.000', carbs_g: null, fat_g: null, fiber_g: null, water_ml: null, target_weight_min_kg: null, target_weight_max_kg: null, activity_mode: 'off', activity_source_type: null }
     const historicalTarget = { ...currentTarget, id: 'historical-target', valid_from: '2026-07-27', valid_to: '2026-08-02' }
     apiMock.mockImplementation((path: string, options?: RequestInit) => {
@@ -2707,9 +2714,8 @@ describe('main views', () => {
     wrapper.unmount()
   })
   it('loads target weight modes in the preferred unit and labels each history entry', async () => {
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
+    freezeTargetClock()
+    const today = '2026-12-08'
     const baseTarget = {
       valid_to: null,
       calories_kcal: 2100,
@@ -2756,10 +2762,13 @@ describe('main views', () => {
     expect(wrapper.find('.target-weight-range').findAll('input')).toHaveLength(2)
   })
 
-  it('submits exact, range, and none target-weight payloads across mode transitions', async () => {
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
+  it.each([
+    { timezone: 'UTC', instant: '2026-12-07T12:00:00Z', today: '2026-12-07' },
+    { timezone: 'Europe/Berlin', instant: '2026-12-07T23:30:00Z', today: '2026-12-08' },
+    { timezone: 'America/Los_Angeles', instant: '2026-12-08T00:30:00Z', today: '2026-12-07' },
+    { timezone: 'Europe/Berlin', instant: '2026-12-31T23:30:00Z', today: '2027-01-01' },
+  ])('submits exact, range, and none target-weight payloads across mode transitions ($timezone, $today)', async ({ timezone, instant, today }) => {
+    freezeTargetClock(instant, timezone)
     const target = {
       id: 'target',
       valid_from: today,
@@ -2778,7 +2787,7 @@ describe('main views', () => {
     apiMock.mockImplementation((path: string) => {
       if (path === '/settings/targets') return Promise.resolve([target])
       if (path === '/settings/activity-sources') return Promise.resolve([])
-      if (path === '/settings/profile') return Promise.resolve({ ...user, preferred_weight_unit: 'kg' })
+      if (path === '/settings/profile') return Promise.resolve({ ...user, timezone, preferred_weight_unit: 'kg' })
       return Promise.resolve({})
     })
 
@@ -2835,9 +2844,8 @@ describe('main views', () => {
   })
 
   it('converts lb input once and preserves its displayed value across repeated mode changes', async () => {
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
+    freezeTargetClock()
+    const today = '2026-12-08'
     const target = {
       id: 'target',
       valid_from: today,
@@ -2886,9 +2894,8 @@ describe('main views', () => {
   })
 
   it('blocks reversed and over-limit range values before making a save request', async () => {
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
+    freezeTargetClock()
+    const today = '2026-12-08'
     const target = {
       id: 'target',
       valid_from: today,
@@ -2933,10 +2940,12 @@ describe('main views', () => {
 
 
   it('starts targetless users with empty required goals and saves only their values', async () => {
+    freezeTargetClock()
+    const today = '2026-12-08'
     apiMock.mockImplementation((path: string) => {
       if (path === '/settings/targets') return Promise.resolve([])
       if (path === '/settings/profile') {
-        return Promise.resolve({ id: 'test-user', language: 'de', preferred_weight_unit: 'kg' })
+        return Promise.resolve({ ...user, preferred_weight_unit: 'kg' })
       }
       return Promise.resolve({})
     })
@@ -2945,9 +2954,6 @@ describe('main views', () => {
     const wrapper = mount(AccountTargetsView)
     await flushPromises()
 
-    const now = new Date()
-    const offset = now.getTimezoneOffset() * 60_000
-    const today = new Date(now.getTime() - offset).toISOString().slice(0, 10)
     const [year, month, day] = today.split('-')
     const numbers = wrapper.findAll<HTMLInputElement>('input[type="number"]')
 
