@@ -19,9 +19,12 @@ between untrusted change validation and trusted publication.
 - Dependabot checks GitHub Actions, Docker digests, npm, and Python dependencies
   every week. Its pull requests still have to pass the complete CI pipeline.
 
-`.gitleaksignore` contains only exact historical fingerprints for inert
-test/documentation placeholders. It does not suppress a rule, file, path, or
-future occurrence.
+`.gitleaksignore` contains exact historical fingerprints for inert test/documentation
+placeholders and the public upstream YAZIO mobile-client default. It does not
+suppress a rule, file, path, or future occurrence. The client default also appears
+in the public `yazio-sdk` v0.4.0 `OAuthTokenRequest` model; it is unrelated to
+personal provider credentials or CaloGraph installation secrets. Per-user YAZIO
+credentials remain required and must never be logged.
 
 The `brace-expansion` override in `frontend/package.json` is deliberate. It
 forces all development-only callers onto the patched 5.0.12 release for
@@ -75,12 +78,12 @@ attestation succeeds does the workflow promote the exact same local image to
 cannot move a mutable deployment tag. The SBOM files are also retained as
 workflow artifacts.
 GitHub does not offer artifact attestations to private repositories owned by a
-personal account. The workflow therefore keeps private pre-publication `main`
+personal account. The workflow therefore keeps private pre-publication source-branch
 pushes green, retains their SBOM artifacts, and skips only the attestation
 steps. It refuses to publish a release tag while the repository is private.
 After the repository becomes public, the same attestation steps activate
-automatically. A release commit published while private must pass a new `main`
-CI run after visibility change before the release workflow is dispatched;
+automatically. A release commit published while private must pass a new push
+CI run on its selected source branch after visibility change before the release workflow is dispatched;
 earlier private images have no qualifying attestations. Start the manual
 release only after that successful rerun so release and `latest` receive
 provenance and SBOM attestations.
