@@ -21,9 +21,9 @@
     "@phosphor-icons/vue": "2.2.1",
     "echarts": "6.1.0",
     "pinia": "4.1.0",
-    "vue": "3.5.44",
-    "vue-i18n": "11.4.22",
-    "vue-router": "5.4.0"
+    "vue": "3.5.47",
+    "vue-i18n": "11.4.25",
+    "vue-router": "5.6.1"
   },
   "devDependencies": {
     "@intlify/devtools-types": "11.4.22",
