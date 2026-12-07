@@ -54,7 +54,7 @@ async def app_lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="CaloGraph API",
-    version="0.7.1",
+    version="0.7.2",
     description=(
         "Lokale Analyse- und Import-API. CaloGraph greift nicht serverseitig auf Apple Health "
         "oder iCloud zu."

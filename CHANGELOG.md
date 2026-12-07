@@ -5,6 +5,19 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-07
+
+- Fixed encrypted backup header validation so it consumes the complete bounded
+  header without prematurely closing the encryption pipeline. Added regression
+  coverage for valid and invalid headers and failure cleanup.
+- Updated compatible frontend and backend dependencies and pinned Python,
+  uv, Playwright, and GitHub Actions versions. PostgreSQL remains on major 18.
+- Resolved development dependencies minimatch to 11.0.10, glob to 14.0.6, and
+  filelock to 4.3.3. The previous v0.7.1 minimatch 11.0.5 resolution was outside
+  the affected range of CVE-2026-141514.
+- Removed the temporary picomatch audit exception after GHSA-fc5q-39xc-vjpf
+  was withdrawn; production and full dependency audits use ordinary enforcement.
+
 ## [0.7.1] - 2026-11-17
 
 ### Integrations
@@ -1049,7 +1062,8 @@ documented reverse-proxy configuration is already in use.
 - YAZIO credentials are stored encrypted.
 - Imports, targets, and analytics are consistently scoped to their user.
 
-[Unreleased]: https://github.com/tarantila/CaloGraph/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/tarantila/CaloGraph/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/tarantila/CaloGraph/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/tarantila/CaloGraph/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/tarantila/CaloGraph/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/tarantila/CaloGraph/compare/v0.6.4...v0.6.5
