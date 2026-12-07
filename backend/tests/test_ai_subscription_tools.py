@@ -114,6 +114,42 @@ def test_tool_call_turn_replays_ordered_reasoning_and_correlated_result_then_fin
     assert sent[1]["input"][-3:] == [reasoning, call, {
         "type": "function_call_output", "call_id": "call-1", "output": '{"days":[]}'}]
 
+
+@pytest.mark.parametrize("content", [None, []])
+@pytest.mark.parametrize("status", [None, "completed"])
+def test_empty_reasoning_content_is_normalized_before_private_state_and_replay(monkeypatch, content, status) -> None:
+    reasoning = {
+        "id": "reason-1", "type": "reasoning", "status": status,
+        "summary": [], "encrypted_content": "opaque-synthetic", "content": content,
+    }
+    call = _call_item()
+    sent: list[dict[str, object]] = []
+    _install_stream(monkeypatch, [
+        _stream([reasoning, call]),
+        _stream([_final_item()]),
+    ], sent)
+
+    grant = _grant()
+    first = adapter.generate_subscription_turn(grant, _request(), 15)
+    private_items = json.loads(first.provider_state.payload_json)["items"]
+    normalized_reasoning = {
+        key: value for key, value in reasoning.items()
+        if key != "content" and (key != "status" or value is not None)
+    }
+    assert private_items == [normalized_reasoning, call]
+    assert "opaque-synthetic" not in repr(first)
+    assert "content" not in private_items[0]
+
+    exchange = AIToolExchange(
+        calls=first.calls, outputs=(AIToolOutput(call_id="call-1", content='{"days":[]}'),),
+        state=first.provider_state,
+    )
+    final = adapter.generate_subscription_turn(grant, _request((exchange,)), 15)
+    assert final.final is not None and final.final.content == "synthetic final"
+    assert sent[1]["input"][-3:] == [normalized_reasoning, call, {
+        "type": "function_call_output", "call_id": "call-1", "output": '{"days":[]}'}]
+    assert "content" not in sent[1]["input"][-3]
+
 def test_turn_rejects_malformed_or_undeclared_calls_before_returning_them(monkeypatch: pytest.MonkeyPatch) -> None:
     malformed = {
         "id": "fc-bad", "type": "function_call", "status": "completed", "call_id": "call-bad",
@@ -221,6 +257,11 @@ def _exchange(grant: _PrivateSubscriptionGrant, identifier: str = "1", **changes
     [{"id": "reason-1", "type": "reasoning", "summary": []}, _call_item()],
     [{"id": "reason-1", "type": "reasoning", "summary": [], "encrypted_content": ""}, _call_item()],
     [{"id": "reason-1", "type": "reasoning", "summary": [], "encrypted_content": "x" * 32769}, _call_item()],
+    *[
+        [{"id": "reason-1", "type": "reasoning", "summary": [], "encrypted_content": "opaque", "content": content}, _call_item()]
+        for content in (False, 0, "", {}, [{"type": "reasoning_text", "text": "synthetic plaintext reasoning"}])
+    ],
+    [{"id": "reason-1", "type": "reasoning", "summary": [], "encrypted_content": "opaque", "unexpected": True}, _call_item()],
     [_call_item(arguments='{"private":"synthetic-access"}')],
     [{**_final_item(), "content": [{"type": "refusal", "refusal": "synthetic refusal"}]}],
 ])
