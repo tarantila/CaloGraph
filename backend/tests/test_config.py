@@ -569,6 +569,21 @@ def test_scheduler_rejects_default_rate_limit_secret(
         configured.validate_runtime_security("scheduler")
 
 
+@pytest.mark.parametrize("role", ["backend", "scheduler"])
+def test_production_withings_requires_credential_encryption_key(role: str) -> None:
+    configured = valid_production_settings(
+        yazio_enabled=False, withings_enabled=True, credential_encryption_key="",
+    )
+    with pytest.raises(ProductionConfigurationError, match="CREDENTIAL_ENCRYPTION_KEY"):
+        configured.validate_runtime_security(role)
+
+
+@pytest.mark.parametrize("role", ["backend", "scheduler"])
+def test_production_withings_accepts_configured_credential_encryption_key(role: str) -> None:
+    configured = valid_production_settings(yazio_enabled=False, withings_enabled=True)
+    configured.validate_runtime_security(role)
+
+
 def test_valid_production_configuration_passes_runtime_check() -> None:
     valid_production_settings().validate_runtime_security()
 def test_default_production_upload_budget_covers_two_global_slots() -> None:

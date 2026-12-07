@@ -989,6 +989,13 @@ def _run_yazio_connection_sync_locked(
             connection = db.get(YazioConnection, connection_id)
             if connection is None:
                 raise YazioConnectionNotConfigured("Keine YAZIO-Verbindung konfiguriert.")
+            if (
+                mode == "scheduled"
+                and not historical_pending
+                and connection.next_sync_at is not None
+                and _utc_datetime(connection.next_sync_at) > attempted_at
+            ):
+                return None
             connection.last_attempt_at = attempted_at
             if historical_pending:
                 history_start = connection.historical_sync_start_date
@@ -1106,6 +1113,11 @@ def run_due_yazio_syncs(
         try:
             if run_scheduled_yazio_sync(connection_id, now=now) is not None:
                 succeeded += 1
+        except Exception as exc:
+            logger.warning(
+                "yazio.scheduler.account_failed exception_type=%s",
+                type(exc).__name__,
+            )
         finally:
             if after_connection is not None:
                 after_connection()
