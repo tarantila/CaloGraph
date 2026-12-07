@@ -692,7 +692,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
           <p v-if="fileDragActive" class="file-drop-hint" role="status">{{ t('expertChat.dropFiles') }}</p>
           <ul v-if="selectedFiles.length" class="draft-attachments"><li v-for="file in selectedFiles" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" /><span>{{ file.file_name }}</span><button type="button" :aria-label="t('expertChat.removeFile', { name: file.file_name })" :disabled="busy || uploading" @click="removeAttachment(file)"><PhX :size="14" aria-hidden="true" /></button></li></ul>
           <label class="sr-only" for="expert-message">{{ t('expertChat.message') }}</label>
-          <textarea id="expert-message" ref="composerInput" v-model="draft" name="expert-message" rows="1" maxlength="8000" :placeholder="t('expertChat.placeholder')" :readonly="dictation.recording.value" :disabled="busy || !!active || !!submission" @input="draftKind = 'chat'" @keydown="handleComposerKeydown" />
+          <textarea id="expert-message" ref="composerInput" v-model="draft" name="expert-message" rows="1" maxlength="8000" :placeholder="t('expertChat.placeholder')" :readonly="dictation.recording.value" :disabled="busy || !!submission" @input="draftKind = 'chat'" @keydown="handleComposerKeydown" />
           <div class="composer-toolbar">
             <div class="composer-tools">
               <input ref="fileInput" class="sr-only" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" multiple tabindex="-1" :aria-label="t('expertChat.attach')" @change="attachFiles" />
