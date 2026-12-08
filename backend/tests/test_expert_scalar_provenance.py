@@ -1,12 +1,13 @@
 """Context retains scalar source changes and excludes retired source instances."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
 
+import app.expert.context as context_module
 from app.analytics.scalar_selection import ScalarProviderSelection
 from app.analytics.weight_history import read_weight_history
 from app.expert.context import ContextBuilder
@@ -39,8 +40,8 @@ def sample(db, owner, day, source_type, source_identifier, metric, value, *, hou
     db.flush()
 
 
-def test_weight_fallback_provenance_reaches_daily_and_aggregate_context(db: Session, user: User, monkeypatch):
-    today = datetime.now(UTC).date()
+def test_weight_fallback_provenance_reaches_daily_and_aggregate_context(db: Session, user: User, monkeypatch, freeze_user_local_day):
+    today = freeze_user_local_day(context_module)
     first = today - timedelta(days=1)
     connection = GoogleHealthConnection(user_id=user.id, state="active")
     db.add(connection)
@@ -67,9 +68,17 @@ def test_weight_fallback_provenance_reaches_daily_and_aggregate_context(db: Sess
     assert points[today].provider_key == "google_health"
     counts = {item.provider_key: item.days_with_data for aggregate in context.weight_aggregates for item in aggregate.providers}
     assert counts == {"apple_health": 1, "google_health": 1}
-    assert context.weight_aggregates[0].measurement_count == 2
-    assert context.weight_aggregates[0].total == Decimal("169")
-    assert context.weight_aggregates[0].mean == Decimal("84.5")
+    # A local year rollover splits the two observations into distinct months.
+    expected_aggregates = (
+        [(first, first, 1, Decimal("80"), Decimal("80")),
+         (today, today, 1, Decimal("89"), Decimal("89"))]
+        if first.month != today.month
+        else [(first, today, 2, Decimal("169"), Decimal("84.5"))]
+    )
+    assert [
+        (item.start, item.end, item.measurement_count, item.total, item.mean)
+        for item in context.weight_aggregates
+    ] == expected_aggregates
     window = next(item for item in context.weight_check_in_windows if item.window_id == "trailing_7")
     assert window.total == Decimal("169") and window.measurement_count == 2
     assert {item.provider_key: item.days_with_data for item in window.providers} == {
@@ -79,8 +88,8 @@ def test_weight_fallback_provenance_reaches_daily_and_aggregate_context(db: Sess
 
 
 @pytest.mark.parametrize("provider,source_type", [("google_health", "google_health_activity_v4"), ("yazio", "yazio_export_v1")])
-def test_activity_context_binds_values_to_the_same_current_source_as_bounds(db: Session, user: User, monkeypatch, provider, source_type):
-    today = datetime.now(UTC).date()
+def test_activity_context_binds_values_to_the_same_current_source_as_bounds(db: Session, user: User, monkeypatch, provider, source_type, freeze_user_local_day):
+    today = freeze_user_local_day(context_module)
     if provider == "google_health":
         connection = GoogleHealthConnection(user_id=user.id, state="active")
         db.add(connection)
@@ -121,7 +130,7 @@ def test_activity_context_binds_values_to_the_same_current_source_as_bounds(db: 
 def test_activity_reader_returns_only_current_selected_source_instance(
     db: Session, user: User, monkeypatch, provider, source_type,
 ):
-    today = datetime.now(UTC).date()
+    today = date(2026, 12, 7)
     if provider == "google_health":
         connection = GoogleHealthConnection(user_id=user.id, state="active")
         db.add(connection)

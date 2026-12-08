@@ -5,8 +5,18 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Require the provider credential encryption key when Withings alone is enabled
+  in production, including validation of the scheduler runtime configuration.
+- Recheck scheduled YAZIO connections after acquiring the account lock and keep
+  processing other accounts after one account fails, preserving heartbeat callbacks.
+
 ### Changed
 
+- Updated compatible frontend and backend dependency groups, including the
+  minimatch security fix, and refreshed pinned Python, Node, uv, Playwright,
+  Alpine, and GitHub Actions versions. PostgreSQL remains on major 18.
 - Consolidated Compose into the unchanged production `docker-compose.yml` and
   standalone `docker-compose-dev.yml`. `make dev` and
   `docker compose -f docker-compose-dev.yml up -d --build` start PostgreSQL,

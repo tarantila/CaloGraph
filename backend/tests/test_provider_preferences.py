@@ -14,6 +14,7 @@ from app.activity import (
     ACTIVITY_PROVIDER_SOURCE_TYPES,
     GOOGLE_HEALTH_ACTIVITY_SOURCE_TYPE,
 )
+from app.api import settings as settings_api
 from app.config import settings
 from app.google_health.constants import GOOGLE_HEALTH_REQUIRED_SCOPES
 from app.models import (
@@ -52,6 +53,7 @@ from app.provider_preferences import (
     normalize_provider_key,
     validate_provider_preference,
 )
+from app.services import provider_preferences as provider_preferences_service
 from app.services.credential_crypto import encrypt_credential
 from app.source_priority import compatibility as source_priority_compatibility
 from app.source_priority.contracts import PriorityRuleSpec
@@ -1619,8 +1621,9 @@ def test_current_day_target_put_preserves_complete_activity_policy_chain(
     client: TestClient,
     user,
     db,
+    freeze_user_local_day,
 ) -> None:
-    today = datetime.now(UTC).date()
+    today = freeze_user_local_day(settings_api, provider_preferences_service)
     target = db.scalar(select(NutritionTarget).where(NutritionTarget.user_id == user.id))
     assert target is not None
     target.valid_from = today
@@ -2300,13 +2303,13 @@ def test_weight_priority_selects_latest_withings_sample_without_blending_google(
 
 
 def test_activity_verification_returns_one_withings_value_from_same_day_snapshot(
-    client: TestClient, user: User, db, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, user: User, db, monkeypatch: pytest.MonkeyPatch, freeze_user_local_day,
 ) -> None:
+    day = freeze_user_local_day(provider_preferences_service)
     monkeypatch.setattr(settings, "withings_enabled", True)
     monkeypatch.setattr(settings, "google_health_enabled", True)
     withings = _add_withings_connection(db, user)
     google = _add_google(db, user)
-    day = datetime.now(UTC).date()
     _add_sample(
         db,
         user,

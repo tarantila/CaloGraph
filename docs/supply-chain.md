@@ -19,14 +19,23 @@ between untrusted change validation and trusted publication.
 - Dependabot checks GitHub Actions, Docker digests, npm, and Python dependencies
   every week. Its pull requests still have to pass the complete CI pipeline.
 
-`.gitleaksignore` contains only exact historical fingerprints for inert
-test/documentation placeholders. It does not suppress a rule, file, path, or
-future occurrence.
+`.gitleaksignore` contains exact historical fingerprints for inert test/documentation
+placeholders and the public upstream YAZIO mobile-client default. It does not
+suppress a rule, file, path, or future occurrence. The client default also appears
+in the public `yazio-sdk` v0.4.0 `OAuthTokenRequest` model; it is unrelated to
+personal provider credentials or CaloGraph installation secrets. Per-user YAZIO
+credentials remain required and must never be logged.
 
 The `brace-expansion` override in `frontend/package.json` is deliberate. It
-forces all development-only callers onto the patched 5.0.8 release for
+forces all development-only callers onto the patched 5.0.12 release for
 CVE-2026-14257 without accepting the unrelated breaking changes proposed by a
 forced general audit rewrite.
+
+The `minimatch` override and lockfile resolve 11.0.10 for development tooling.
+CVE-2026-141514 / GHSA-3924-r96c-gp9w affects versions 11.0.6 through
+11.0.9. The previous main manifest and lockfile resolved the affected 11.0.8;
+v0.7.1 resolved the unaffected 11.0.5. Both dependency
+trees now use the patched version without changing the audit threshold.
 
 The backend now uses the official Python 3.15 Alpine 3.23 image. During the
 earlier F-10 comparison of the Python 3.14 baseline, the contemporaneous Debian

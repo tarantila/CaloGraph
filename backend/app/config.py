@@ -653,9 +653,10 @@ class Settings(BaseSettings):
         ):
             errors.append("DATABASE_URL must contain a non-default database password")
 
-        if self.yazio_enabled and not self.credential_encryption_key:
+        if (self.yazio_enabled or self.withings_enabled) and not self.credential_encryption_key:
             errors.append(
-                "CREDENTIAL_ENCRYPTION_KEY is required when YAZIO_ENABLED is true"
+                "CREDENTIAL_ENCRYPTION_KEY is required when YAZIO_ENABLED or "
+                "WITHINGS_ENABLED is true"
             )
         if role == "backend" and not self.mfa_encryption_key:
             errors.append("MFA_ENCRYPTION_KEY is required for the backend")
