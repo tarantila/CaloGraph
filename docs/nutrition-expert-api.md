@@ -168,9 +168,15 @@ provided, and keeps any internal ID for ID-less calls out of the provider wire
 format. It rejects unsupported content and incomplete function-call turns,
 does not execute tools or read the database, and adds no public capability,
 route or schema. Optional response schemas use `generationConfig.responseJsonSchema`
-with `responseMimeType: application/json`. Gemini chat and analysis runs retain
-the existing one-shot dispatch until the executor is wired separately. Reference:
-[Gemini function calling](https://aistudio.google.com/api-reference/generate-content/generate-content).
+with `responseMimeType: application/json`. Gemini 3/4 chat and analysis runs use
+this adapter only when at least one supported data domain is enabled. Gemini 2.x
+and unrecognized model identifiers retain one-shot dispatch; this private family
+gate does not assert live model capability. Native requests use the same strict
+private `ExpertAnswer` descriptor as ChatGPT-plan requests. The local answer and
+evidence validators remain authoritative for every provider response. References:
+[Gemini function calling](https://aistudio.google.com/api-reference/generate-content/generate-content),
+[structured output with tools](https://aistudio.google.com/docs/structured-output#tools),
+and [schema limitations](https://aistudio.google.com/docs/structured-output#limitations).
 
 ## Internal whole-history context
 
@@ -304,11 +310,12 @@ or available adapter.
 the API, performs no network I/O, and does not retain prompts. Provider dispatch
 supports one-shot generation, discovery and bounded native function-call turns.
 Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
-executor exist internally. The subscription, OpenAI API-key, and Anthropic API-key adapters each make
+executor exist internally. The subscription, OpenAI API-key, Anthropic API-key,
+and Gemini API-key adapters each make
 one native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
 allowlisted executor and reauthorize each subsequent send separately.
-ChatGPT-plan, OpenAI API-key, and Anthropic API-key chat and analysis runs advertise only tools whose data domains are
+ChatGPT-plan, OpenAI API-key, Anthropic API-key, and eligible Gemini API-key chat and analysis runs advertise only tools whose data domains are
 enabled; target-only and activity-only runs use the native loop as well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
@@ -344,8 +351,10 @@ requests only. Anthropic API-key native-tool runs project this descriptor to
 Anthropic's supported vocabulary, moving unsupported string and array bounds
 into descriptions while retaining local strict validation. The transport copy removes schema defaults, marks every
 object property required and closes objects; the public answer model and OpenAPI
-schema are unchanged. API-key one-shot requests and other provider kinds do not
-receive this descriptor.
+schema are unchanged. Gemini native requests send the unchanged strict descriptor
+through `generationConfig.responseJsonSchema`; local strict validation remains
+authoritative for schema bounds the provider may not enforce. API-key one-shot
+requests and other provider kinds do not receive this descriptor.
 Returned text still passes the normal `ExpertAnswer` and evidence validation;
 refusals, incomplete responses and malformed JSON fail closed without an
 automatic repair or resend. This remains an experimental subscription transport
