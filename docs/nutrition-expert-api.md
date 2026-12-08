@@ -139,6 +139,21 @@ enabled tool domains retain one-shot generation without response-schema forcing.
 The feature adds no public capability, route or schema.
 Protocol reference: [function calling](https://developers.openai.com/api/docs/guides/function-calling).
 
+`app.ai.anthropic_tools.generate_anthropic_tool_turn` is the corresponding private,
+stateless transport foundation for Anthropic Messages API client tools. It sends
+one bounded request and returns either a final answer or up to four validated,
+unexecuted tool calls with a private continuation. Each continuation is bound to
+its owner, connection, invocation, configuration version, request, tool catalog,
+and round; callers must reauthorize every send and validate the continuation
+before any tool read. The adapter replays supported assistant text and tool-use
+blocks in order, followed by correlated tool results. It rejects unsupported
+content blocks and server tool calls, does not execute tools or read the database,
+and adds no public capability, route or schema. Anthropic chat and analysis runs
+retain the existing one-shot path until this transport is wired into the executor.
+Optional response schemas use
+Anthropic's `output_config.format` JSON Schema form. References: [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls),
+[structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+
 ## Internal whole-history context
 
 `app.expert.context.ContextBuilder` is an owner-bound database reader. It accepts
