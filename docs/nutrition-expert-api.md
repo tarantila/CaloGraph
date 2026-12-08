@@ -118,6 +118,20 @@ or activity is enabled. It
 adds no REST route, MCP runtime, or public schema and exposes no arbitrary
 execution, SQL, file-system or network capability.
 
+`app.ai.openai_tools.generate_openai_tool_turn` is a private stateless transport
+foundation for OpenAI API-key Chat Completions function calls. It sends one
+request and returns either a final generation result or up to four validated,
+unexecuted tool calls with a private continuation. Callers must reauthorize
+every send and execute tools separately; the transport does not grant consent
+or account access. The continuation is structurally bound to its owner,
+connection, run, configuration version, requested model, and original request
+and tool definitions. It is private application state, not proof that state
+received from a browser or other untrusted source is authentic. The adapter is
+not activated in the Nutrition Expert run loop and adds no public capability,
+route, or schema. Existing one-shot generation and ChatGPT-plan transport
+remain separate.
+Protocol reference: [function calling](https://developers.openai.com/api/docs/guides/function-calling).
+
 ## Internal whole-history context
 
 `app.expert.context.ContextBuilder` is an owner-bound database reader. It accepts
