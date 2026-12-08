@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.orm import Session
 
+import app.ai.openai_tools as ai_openai_tools
 import app.ai.subscription_tools as subscription_adapter
 import app.expert.runs as runs
 import app.expert.subscription_tools as expert_tools
@@ -70,6 +71,25 @@ from tests.test_ai_subscription_tools import _grant
 from tests.test_expert_runs import _context, _plan_connection, _queue_for_connection, _success
 
 
+@pytest.fixture(scope="module", autouse=True)
+def block_unmocked_openai_transport():
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(
+        ai_openai_tools, "fetch_provider_json",
+        lambda *_args, **_kwargs: pytest.fail("unexpected live OpenAI API transport"),
+    )
+    yield
+    monkeypatch.undo()
+
+
+def _fail_openai_native_turn(calls: list[bool], *, fallback_safe: bool = True):
+    def fail(*_args, **_kwargs):
+        calls.append(True)
+        raise GenerationFailure("temporary", fallback_safe=fallback_safe)
+
+    return fail
+
+
 def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> None:
     public = ExpertAnswer.model_json_schema()
     schema = runs._expert_response_schema()
@@ -127,13 +147,8 @@ def test_native_meal_tool_round_accepts_only_its_actual_evidence(
             ),
         ))
         run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
-
-        def one_shot(kind, **kwargs):
-            assert kind == ProviderKind.OPENAI_API
-            assert "get_meal_evidence" not in kwargs["request"].system_instruction
-            raise GenerationFailure("temporary", fallback_safe=True)
-
-        monkeypatch.setattr(runs, "generate", one_shot)
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     else:
         run_id = _queue_for_connection(db, user, plan)
 
@@ -196,6 +211,8 @@ def test_native_meal_tool_round_accepts_only_its_actual_evidence(
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert len(provider_turns) == 2
+    if fallback:
+        assert len(api_turns) == 1
     assert outcome.state == ("failed" if forged else "succeeded")
     stored = db.get(ExpertRun, (user.id, run_id))
     assert stored is not None
@@ -243,11 +260,8 @@ def test_native_nutrient_coverage_tool_round_accepts_only_actual_evidence(
             ),
         ))
         run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
-        monkeypatch.setattr(
-            runs, "generate",
-            lambda kind, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True))
-            if kind == ProviderKind.OPENAI_API else pytest.fail("unexpected one-shot provider"),
-        )
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     else:
         run_id = _queue_for_connection(db, user, plan)
 
@@ -311,6 +325,8 @@ def test_native_nutrient_coverage_tool_round_accepts_only_actual_evidence(
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert len(provider_turns) == 2
+    if fallback:
+        assert len(api_turns) == 1
     assert outcome.state == ("failed" if forged else "succeeded")
     stored = db.get(ExpertRun, (user.id, run_id))
     assert stored is not None
@@ -768,11 +784,8 @@ def test_targets_only_subscription_uses_native_tool_and_actual_target_evidence(
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
         run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
-        monkeypatch.setattr(
-            runs, "generate",
-            lambda kind, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True))
-            if kind == ProviderKind.OPENAI_API else pytest.fail("unexpected one-shot provider"),
-        )
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     else:
         run_id = _queue_for_connection(db, user, plan)
 
@@ -813,6 +826,8 @@ def test_targets_only_subscription_uses_native_tool_and_actual_target_evidence(
     monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
     runs.execute_run(user.id, run_id)
     assert len(sent) == 2, runs.ExpertRunService(db, owner=user).get_run(run_id).error_code
+    if fallback:
+        assert len(api_turns) == 1
     stored = db.get(ExpertRun, (user.id, run_id))
     assert stored is not None
     assert stored.context["tool_reads"][0]["evidence"][0]["id"] == "targets:tool:1:2026-01-02:base"
@@ -994,11 +1009,8 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
         lambda _self, call: ToolSuccess(call_id=call.call_id, payload=_page()),
     )
     if fallback:
-        def one_shot(kind, **kwargs):
-            assert kind == ProviderKind.OPENAI_API
-            assert "get_nutrition_days" not in kwargs["request"].system_instruction
-            raise GenerationFailure("temporary", fallback_safe=True)
-        monkeypatch.setattr(runs, "generate", one_shot)
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
 
     sent: list[object] = []
 
@@ -1058,6 +1070,8 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
     monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
     runs.execute_run(user.id, run_id)
     assert len(sent) == 2, (runs.ExpertRunService(db, owner=user).get_run(run_id).error_code, len(sent[0].request.system_instruction.encode()), sent[0].request.system_instruction[-250:])
+    if fallback:
+        assert len(api_turns) == 1
     for turn_request in sent:
         schema = turn_request.request.response_schema
         assert schema is not None and schema.name == "expert_answer"
@@ -1112,11 +1126,8 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
         run_id = _queue_for_connection(db, user, api, route_version=route.configuration_version)
-        monkeypatch.setattr(
-            runs, "generate",
-            lambda kind, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True))
-            if kind == ProviderKind.OPENAI_API else pytest.fail("unexpected one-shot provider"),
-        )
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     else:
         run_id = _queue_for_connection(db, user, plan)
     monkeypatch.setattr(
@@ -1212,6 +1223,8 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
     monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
     runs.execute_run(user.id, run_id)
     assert len(sent) == 2
+    if fallback:
+        assert len(api_turns) == 1
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == ("failed" if forged else "succeeded")
     stored = db.get(ExpertRun, (user.id, run_id))
@@ -1257,11 +1270,8 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
         run_id = _queue_for_connection(db, user, api, route_version=route.configuration_version)
-        monkeypatch.setattr(
-            runs, "generate",
-            lambda kind, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True))
-            if kind == ProviderKind.OPENAI_API else pytest.fail("unexpected one-shot provider"),
-        )
+        api_turns: list[bool] = []
+        monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     else:
         run_id = _queue_for_connection(db, user, plan)
     monkeypatch.setattr(
@@ -1334,6 +1344,8 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert len(sent) == 2
+    if fallback:
+        assert len(api_turns) == 1
     assert outcome.state == ("failed" if forged else "succeeded")
     stored = db.get(ExpertRun, (user.id, run_id))
     assert stored is not None
@@ -1575,6 +1587,8 @@ def test_route_change_after_first_plan_reply_blocks_tool_read(
                  AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
     ))
     run_id = _queue_for_connection(db, user, api, route_version=routing.configuration_version)
+    api_turns: list[bool] = []
+    monkeypatch.setattr(ai_openai_tools, "fetch_provider_json", _fail_openai_native_turn(api_turns))
     monkeypatch.setattr(
         runs, "ContextBuilder",
         lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
@@ -1582,10 +1596,6 @@ def test_route_change_after_first_plan_reply_blocks_tool_read(
     monkeypatch.setattr(
         runs.NutritionExpertToolExecutor, "execute",
         lambda *_args: pytest.fail("a changed route must prevent the canonical read"),
-    )
-    monkeypatch.setattr(
-        runs, "generate",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(GenerationFailure("temporary", fallback_safe=True)),
     )
     sent = 0
 
@@ -1603,7 +1613,7 @@ def test_route_change_after_first_plan_reply_blocks_tool_read(
     monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
-    assert sent == 1 and outcome.state == "failed"
+    assert sent == 1 and len(api_turns) == 1 and outcome.state == "failed"
 
 
 @pytest.mark.parametrize("failure", ["partial_chain", "malformed_initial"])
@@ -1637,6 +1647,10 @@ def test_native_tool_failure_never_falls_back_after_chain_or_bad_envelope(
         lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
     )
     monkeypatch.setattr(runs, "generate", lambda *_args, **_kwargs: pytest.fail("unsafe fallback"))
+    monkeypatch.setattr(
+        ai_openai_tools, "fetch_provider_json",
+        lambda *_args, **_kwargs: pytest.fail("unsafe native fallback"),
+    )
     sent = 0
 
     def native_turn(grant, turn_request, _timeout):
