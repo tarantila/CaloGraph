@@ -114,7 +114,7 @@ contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor
 is used by the shared bounded native run loop when nutrition, targets, weight,
-or activity is enabled for ChatGPT-plan and OpenAI API-key connections. Each
+or activity is enabled for ChatGPT-plan, OpenAI API-key, and Anthropic API-key connections. Each
 provider wrapper validates its continuation before any tool read; the common
 loop owns domain gating, output bounds, run-local evidence IDs and persisted
 read snapshots. API-key sends reauthorize the owned current credential and
@@ -149,8 +149,10 @@ before any tool read. The adapter replays supported assistant text and tool-use
 blocks in order, followed by correlated tool results. It rejects unsupported
 content blocks and server tool calls, does not execute tools or read the database,
 and adds no public capability, route or schema. Anthropic chat and analysis runs
-retain the existing one-shot path until this transport is wired into the executor.
-Optional response schemas use
+use the shared bounded executor when a supported data domain is enabled. Its
+private response-schema projection removes Anthropic-incompatible string and
+array bounds while retaining them as schema guidance; the unchanged local
+`ExpertAnswer` contract remains authoritative. Optional response schemas use
 Anthropic's `output_config.format` JSON Schema form. References: [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls),
 [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
@@ -286,11 +288,11 @@ or available adapter.
 the API, performs no network I/O, and does not retain prompts. Provider dispatch
 supports one-shot generation, discovery and bounded native function-call turns.
 Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
-executor exist internally. The subscription and OpenAI API-key adapters each make
+executor exist internally. The subscription, OpenAI API-key, and Anthropic API-key adapters each make
 one native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
 allowlisted executor and reauthorize each subsequent send separately.
-ChatGPT-plan and OpenAI API-key chat and analysis runs advertise only tools whose data domains are
+ChatGPT-plan, OpenAI API-key, and Anthropic API-key chat and analysis runs advertise only tools whose data domains are
 enabled; target-only and activity-only runs use the native loop as well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
@@ -322,7 +324,9 @@ sends no tool declarations.
 ChatGPT-plan Nutrition Expert runs attach a private, bounded JSON Schema response
 format derived from the internal `ExpertAnswer` contract to both one-shot and
 native-tool requests. OpenAI API-key runs use the same descriptor for native-tool
-requests only. The transport copy removes schema defaults, marks every
+requests only. Anthropic API-key native-tool runs project this descriptor to
+Anthropic's supported vocabulary, moving unsupported string and array bounds
+into descriptions while retaining local strict validation. The transport copy removes schema defaults, marks every
 object property required and closes objects; the public answer model and OpenAPI
 schema are unchanged. API-key one-shot requests and other provider kinds do not
 receive this descriptor.
@@ -724,9 +728,9 @@ Revision `0064` adds optional per-run route snapshots and durable one-time
 provider attempts; downgrade is refused while opt-in routing snapshots or attempts
 remain.
 
-The model receives bounded untrusted data. Eligible ChatGPT-plan and OpenAI
-API-key runs may request the allowlisted canonical reads for their enabled data
-domains; other provider kinds remain one-shot.
+The model receives bounded untrusted data. Eligible ChatGPT-plan, OpenAI API-key,
+and Anthropic API-key runs may request the allowlisted canonical reads for their
+enabled data domains; other provider kinds remain one-shot.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
 The legacy `follow_up` answer field remains readable for stored history and is
