@@ -43,6 +43,7 @@ from app.ai.subscription_credentials import (
 )
 from app.ai.subscription_readiness import subscription_credential_ready
 from app.database import SessionLocal, engine
+from app.expert.anthropic_tools import execute_anthropic_tool_turns
 from app.expert.attachments import AttachmentService, attachment_view
 from app.expert.chat_contracts import (
     ConversationPage,
@@ -246,7 +247,7 @@ def _authorize_native_tool_send(
         if provider_kind == ProviderKind.CHATGPT_PLAN:
             if not _grant_matches_current(db, owner_id, connection_id, grant):
                 raise GenerationFailure("credential_unavailable")
-        elif provider_kind == ProviderKind.OPENAI_API:
+        elif provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC}:
             credential = db.get(
                 AIProviderCredential, (owner_id, connection_id), populate_existing=True,
             )
@@ -1207,7 +1208,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 "nutrition" in native_tool_domains and setup.preferences.include_meal_names
             )
             native_tools_enabled = target.provider_kind in {
-                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API,
+                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
             } and bool(native_tool_domains)
             base_instruction = (
                 SYSTEM_PROMPT + (
@@ -1346,23 +1347,34 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
                     )
+                if provider_kind == ProviderKind.ANTHROPIC:
+                    if api_key is None:
+                        raise GenerationFailure("credential_unavailable")
+                    return execute_anthropic_tool_turns(
+                        owner_id, connection_id, run_id, connection_version,
+                        api_key, provider_request, timeout_seconds=timeout_seconds,
+                        authorize_send=authorize_send, authorize_read=authorize_read,
+                        execute_call=execute_call, deadline=deadline,
+                        data_domains=native_tool_domains,
+                        include_meal_names=native_meal_names_enabled,
+                    )
                 raise GenerationFailure("unsupported_provider")
             except ToolLoopFailure as exc:
                 raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe) from None
 
         if routing_version is None:
-            if provider_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API}:
+            if provider_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC}:
                 if native_tools_enabled:
                     if provider_kind == ProviderKind.CHATGPT_PLAN and legacy_subscription_grant is None:
                         raise GenerationFailure("credential_unavailable")
-                    if provider_kind == ProviderKind.OPENAI_API and key is None:
+                    if provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC} and key is None:
                         raise GenerationFailure("credential_unavailable")
                     result, tool_evidence_ids = run_native_tools(
                         provider_kind=provider_kind,
                         connection_id=target.id, connection_version=target.configuration_version,
                         model_id=request.model_id, consent_id=initial_consent_id,
                         grant=legacy_subscription_grant if provider_kind == ProviderKind.CHATGPT_PLAN else None,
-                        api_key=key if provider_kind == ProviderKind.OPENAI_API else None,
+                        api_key=key if provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC} else None,
                         timeout_seconds=timeout,
                         route_version=None, route_position=None,
                         deadline=time.monotonic() + 150,
@@ -1509,7 +1521,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     candidate_request = (subscription_request if candidate_kind == ProviderKind.CHATGPT_PLAN else request).model_copy(
                         update={"model_id": candidate["model_id"]},
                     )
-                    if candidate_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API}:
+                    if candidate_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC}:
                         if native_tool_domains:
                             result, tool_evidence_ids = run_native_tools(
                                 provider_kind=candidate_kind,
@@ -1518,7 +1530,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                                 model_id=str(candidate["model_id"]),
                                 consent_id=consent_id,
                                 grant=subscription_grant,
-                                api_key=attempt_key if candidate_kind == ProviderKind.OPENAI_API else None,
+                                api_key=attempt_key if candidate_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC} else None,
                                 timeout_seconds=min(attempt_timeout, remaining),
                                 route_version=routing_version, route_position=position,
                                 deadline=fallback_started + 150,

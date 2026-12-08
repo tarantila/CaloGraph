@@ -125,7 +125,7 @@ def test_native_tool_loop_never_falls_back_after_a_tool_round(
     )
     backup, _ = ProviderConnectionService(db, owner=user).put(
         uuid4(), ProviderConnectionPut(
-            label="Synthetic backup", provider_kind="anthropic",
+            label="Synthetic backup", provider_kind="gemini",
             model_id="synthetic-backup", enabled=True, api_key=KEY,
         ),
     )
@@ -221,7 +221,7 @@ def test_api_safe_first_turn_failure_can_use_its_authorized_fallback(
     )
     backup, _ = ProviderConnectionService(db, owner=user).put(
         uuid4(), ProviderConnectionPut(
-            label="Synthetic fallback", provider_kind="anthropic",
+            label="Synthetic fallback", provider_kind="gemini",
             model_id="synthetic-backup", enabled=True, api_key=KEY,
         ),
     )
@@ -263,7 +263,7 @@ def test_api_safe_first_turn_failure_can_use_its_authorized_fallback(
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == "succeeded"
-    assert sends == [1] and backup_calls == [ProviderKind.ANTHROPIC]
+    assert sends == [1] and backup_calls == [ProviderKind.GEMINI]
 
 
 def test_foreign_api_continuation_is_rejected_before_any_tool_read(
