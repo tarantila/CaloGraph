@@ -1,6 +1,5 @@
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
-from zoneinfo import ZoneInfo
 
 import pytest
 from cryptography.fernet import Fernet
@@ -22,8 +21,9 @@ from app.services.google_health_nutrition_sync import GoogleHealthNutritionSyncE
 
 
 def test_google_health_sync_success_uses_inclusive_user_local_range(
-    client: TestClient, user: User, monkeypatch
+    client: TestClient, user: User, monkeypatch, freeze_user_local_day,
 ):
+    end = freeze_user_local_day(google_health_api)
     monkeypatch.setattr(settings, "google_health_enabled", True)
     csrf = _login(client)
     captured: dict[str, object] = {}
@@ -61,7 +61,6 @@ def test_google_health_sync_success_uses_inclusive_user_local_range(
         headers={"X-CSRF-Token": csrf},
     )
 
-    end = datetime.now(ZoneInfo(user.timezone)).date()
     start = end - timedelta(days=28)
     assert response.status_code == 200
     expected_domain = {
@@ -120,8 +119,9 @@ def test_google_health_sync_rejects_days_bounds(
 
 
 def test_google_health_sync_defaults_to_thirty_inclusive_days(
-    client: TestClient, user: User, monkeypatch
+    client: TestClient, user: User, monkeypatch, freeze_user_local_day,
 ):
+    end = freeze_user_local_day(google_health_api)
     monkeypatch.setattr(settings, "google_health_enabled", True)
     csrf = _login(client)
     captured: dict[str, object] = {}
@@ -155,7 +155,6 @@ def test_google_health_sync_defaults_to_thirty_inclusive_days(
         "/api/v1/google-health/sync",
         headers={"X-CSRF-Token": csrf},
     )
-    end = datetime.now(ZoneInfo(user.timezone)).date()
     assert response.status_code == 200
     assert captured["requested_end"] == end
     assert captured["requested_start"] == end - timedelta(days=29)

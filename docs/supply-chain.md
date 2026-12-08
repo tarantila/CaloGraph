@@ -19,43 +19,22 @@ between untrusted change validation and trusted publication.
 - Dependabot checks GitHub Actions, Docker digests, npm, and Python dependencies
   every week. Its pull requests still have to pass the complete CI pipeline.
 
-`.gitleaksignore` contains only exact historical fingerprints for inert
-test/documentation placeholders. It does not suppress a rule, file, path, or
-future occurrence.
+`.gitleaksignore` contains exact historical fingerprints for inert test/documentation
+placeholders and the public upstream YAZIO mobile-client default. It does not
+suppress a rule, file, path, or future occurrence. The client default also appears
+in the public `yazio-sdk` v0.4.0 `OAuthTokenRequest` model; it is unrelated to
+personal provider credentials or CaloGraph installation secrets. Per-user YAZIO
+credentials remain required and must never be logged.
 
 The `brace-expansion` override in `frontend/package.json` is deliberate. It
-forces all development-only callers onto the patched 5.0.8 release for
+forces all development-only callers onto the patched 5.0.12 release for
 CVE-2026-14257 without accepting the unrelated breaking changes proposed by a
 forced general audit rewrite.
 
-**Temporary npm audit exception: picomatch.**
-
-As of 2026-11-17, npm's latest `picomatch` is 4.0.7 and no patched release is
-available for [GHSA-fc5q-39xc-vjpf / CVE-2026-112366](https://github.com/advisories/GHSA-fc5q-39xc-vjpf).
-The production audit reports eight high findings and the complete audit 17;
-all are propagated from this single advisory, not independent vulnerabilities.
-The built Nginx frontend runtime has no Node executable or picomatch code.
-Its picomatch license and license-only `node_modules` directories are attribution,
-not executable dependencies; browser assets contain neither picomatch nor its
-parser, and Trivy detects no language-specific packages in that runtime.
-
-CI still runs both `npm audit --omit=dev --audit-level=high` and the complete
-`npm audit --audit-level=high`, using JSON output and the existing maximum of
-three attempts for transient registry/network failures. The purpose-specific
-`scripts/npm-audit-gate.mjs` validates the report, npm exit status/stderr, metadata
-counts, lockfile nodes, and every transitive `via` branch. Only the exact advisory
-above may justify a high finding, and every resolved picomatch instance must be
-the registry's exact 4.0.7 package. Any other high/critical advisory, additional
-picomatch advisory (at any severity), changed picomatch resolution, cycle,
-unknown evidence, malformed report, or npm runtime error fails the gate.
-Unrelated findings below high retain the existing audit threshold; clean,
-valid reports also pass. Deterministic synthetic gate tests run in this CI step.
-
-This is not a general advisory/package suppression. When a patched picomatch
-release becomes available, update the dependency resolution, remove this
-exception and its dedicated gate/tests, and restore ordinary high-threshold
-audit enforcement for both scopes while retaining transient-error retries.
-Reassess immediately if runtime exposure or advisory scope changes.
+The `minimatch` override pins 11.0.10 for development tooling.
+CVE-2026-141514 / GHSA-3924-r96c-gp9w affects versions 11.0.6 through
+11.0.9; the previous 11.0.5 pin was outside that range. The override keeps
+transitive callers on the patched version without changing the audit threshold.
 
 The backend now uses the official Python 3.15 Alpine 3.23 image. During the
 earlier F-10 comparison of the Python 3.14 baseline, the contemporaneous Debian
@@ -66,18 +45,22 @@ Current runtime images are independently subject to the strict CI Trivy gate.
 
 ## Image validation and publication
 
-Pull requests and pushes to `main` receive only read access in the quality
-jobs. GitHub builds both runtime targets locally, scans the OS and application
-packages with Trivy, emits SPDX JSON SBOMs, and then runs browser and
-production-smoke tests against those exact prebuilt images.
+Pull requests and pushes to `main` or `release/*` receive only read access in
+the quality jobs. GitHub builds the three runtime targets locally, scans the OS
+and application packages with Trivy, emits SPDX JSON SBOMs, and runs browser
+and production-smoke tests against those exact prebuilt images.
 
-Only a successful push to `main` starts the separate publication job with
-package and attestation permissions. Releases are started manually through the
-trusted `workflow_dispatch` workflow from `main`. Release versions must exactly
-match the backend, frontend, and changelog versions. Main CI builds and tests
-the candidate once; the release workflow only accepts that successful Main-CI
-run and its attested immutable digests before promoting them. It does not
-rebuild or retest release images.
+Successful pushes to `main` or a single-level `release/*` branch may start the
+separate immutable-image publication job with package and attestation
+permissions. Only `main` promotes verified digests to `edge`; release branches
+never update that tag. Pull requests do not publish images.
+
+Releases are started manually through the trusted `workflow_dispatch` workflow
+from `main` or the selected single-level release branch. Release versions must
+exactly match the backend, frontend, and changelog versions. The release
+workflow requires a successful push CI run for the exact commit on that same
+source branch, plus matching provenance and SPDX attestations for the immutable
+image digests. It does not rebuild or retest release images.
 
 Published names and tags are:
 
@@ -95,12 +78,12 @@ attestation succeeds does the workflow promote the exact same local image to
 cannot move a mutable deployment tag. The SBOM files are also retained as
 workflow artifacts.
 GitHub does not offer artifact attestations to private repositories owned by a
-personal account. The workflow therefore keeps private pre-publication `main`
+personal account. The workflow therefore keeps private pre-publication source-branch
 pushes green, retains their SBOM artifacts, and skips only the attestation
 steps. It refuses to publish a release tag while the repository is private.
 After the repository becomes public, the same attestation steps activate
-automatically. A release commit published while private must pass a new `main`
-CI run after visibility change before the release workflow is dispatched;
+automatically. A release commit published while private must pass a new push
+CI run on its selected source branch after visibility change before the release workflow is dispatched;
 earlier private images have no qualifying attestations. Start the manual
 release only after that successful rerun so release and `latest` receive
 provenance and SBOM attestations.
@@ -113,7 +96,7 @@ releases uses the repository secret `CALOGRAPH_RELEASE_TOKEN`. It is a
 repository-specific fine-grained personal access token with the minimum
 required repository permission `Contents: Read and write`.
 
-`GITHUB_TOKEN` remains responsible for checkout, Main-CI and supply-chain
+`GITHUB_TOKEN` remains responsible for checkout, source-branch CI and supply-chain
 read checks, attestations, GHCR login, and image promotion. The release secret
 is used only to create the annotated tag and GitHub release. A missing release
 secret, or one not belonging to `tarantila`, fails the workflow before any
@@ -122,9 +105,10 @@ documented.
 Repository hardening should additionally protect `v*` tags with a ruleset that
 restricts updates and deletions. This is not a release-workflow trust-boundary
 requirement after the release flow was changed to `workflow_dispatch`, because
-the workflow is accepted only from `refs/heads/main`. Protecting `main` with
-required checks is also recommended so the trusted release scripts remain
-reviewed and stable. GitHub Repository/Organization Immutable Releases must
+the workflow is accepted only from `main` or a selected single-level
+`release/*` branch, with a matching workflow ref. Protecting those source
+branches with required checks is also recommended so the trusted release
+scripts remain reviewed and stable. GitHub Repository/Organization Immutable Releases must
 remain enabled; the release workflow verifies `.immutable == true` for existing
 and newly created releases. Neither repository rule is changed automatically.
 

@@ -73,7 +73,7 @@ fi
   --format custom \
   --no-owner \
   | "$age_bin" --encrypt --recipients-file "$recipients_file" >"$temporary_path"
-if ! dd if="$temporary_path" bs=1 count=64 2>/dev/null | LC_ALL=C grep -q 'age-encryption.org/v1'; then
+if ! dd if="$temporary_path" bs=1 count=64 2>/dev/null | LC_ALL=C grep 'age-encryption.org/v1' >/dev/null; then
   printf 'Encrypted backup did not have a valid age header.\n' >&2
   exit 1
 fi

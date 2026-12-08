@@ -1,5 +1,4 @@
 from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -176,7 +175,9 @@ def test_auth_entry_points_queue_without_provider_access(
     db: Session,
     user: User,
     monkeypatch: pytest.MonkeyPatch,
+    freeze_user_local_day,
 ) -> None:
+    local_today = freeze_user_local_day(yazio_sync)
     _connection(db, user)
     network_calls: list[str] = []
 
@@ -195,9 +196,7 @@ def test_auth_entry_points_queue_without_provider_access(
 
     db.expire_all()
     connection = _stored(db)
-    assert connection.last_daily_sync_trigger_date == datetime.now(UTC).astimezone(
-        ZoneInfo(user.timezone)
-    ).date()
+    assert connection.last_daily_sync_trigger_date == local_today
 
     connection.last_daily_sync_trigger_date = None
     connection.next_sync_at = None
@@ -212,9 +211,7 @@ def test_auth_entry_points_queue_without_provider_access(
     assert client.get("/api/v1/auth/me").status_code == 200
     db.expire_all()
     connection = _stored(db)
-    assert connection.last_daily_sync_trigger_date == datetime.now(UTC).astimezone(
-        ZoneInfo(user.timezone)
-    ).date()
+    assert connection.last_daily_sync_trigger_date == local_today
     assert connection.next_sync_at is not None
     assert network_calls == []
 

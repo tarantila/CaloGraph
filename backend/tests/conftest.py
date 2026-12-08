@@ -4,7 +4,9 @@ import builtins
 import importlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, date, datetime
+from types import ModuleType
 
 from sqlalchemy.engine import make_url
 
@@ -246,3 +248,47 @@ def yazio_file_source_identifier(
     )
     db.commit()
     return identifier
+
+
+@pytest.fixture(params=[
+    pytest.param(
+        ("UTC", datetime(2026, 12, 7, 12, tzinfo=UTC), date(2026, 12, 7)),
+        id="utc-same-day",
+    ),
+    pytest.param(
+        ("Europe/Berlin", datetime(2026, 12, 7, 23, 30, tzinfo=UTC), date(2026, 12, 8)),
+        id="berlin-next-day",
+    ),
+    pytest.param(
+        ("America/Los_Angeles", datetime(2026, 12, 8, 0, 30, tzinfo=UTC), date(2026, 12, 7)),
+        id="los-angeles-previous-day",
+    ),
+    pytest.param(
+        ("Europe/Berlin", datetime(2026, 12, 31, 23, 30, tzinfo=UTC), date(2027, 1, 1)),
+        id="berlin-next-year",
+    ),
+])
+def freeze_user_local_day(
+    request: pytest.FixtureRequest, db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., date]:
+    """Freeze only the requested modules; keep local-day expectations explicit.
+
+    Fixtures and assertions use the same fixed account-local day as application
+    calls, including both directions of UTC date divergence. This is opt-in so
+    authentication, expiry and scheduler tests retain their own clock semantics.
+    """
+    timezone, instant, local_day = request.param
+    user.timezone = timezone
+    db.commit()
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    def freeze(*modules: ModuleType) -> date:
+        for module in modules:
+            monkeypatch.setattr(module, "datetime", FixedDatetime)
+        return local_day
+
+    return freeze
