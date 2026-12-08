@@ -156,6 +156,22 @@ array bounds while retaining them as schema guidance; the unchanged local
 Anthropic's `output_config.format` JSON Schema form. References: [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls),
 [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 
+`app.ai.gemini_tools.generate_gemini_tool_turn` is the corresponding private,
+stateless transport foundation for Gemini `generateContent` function calling.
+It sends one bounded request and returns either a final answer or up to four
+validated, unexecuted tool calls with a private continuation. Continuations are
+bound to the captured account, connection, invocation,
+configuration, model, original request, tool catalog and round. Callers must
+reauthorize sends and validate the continuation before reading data. The adapter replays
+the exact accepted model parts in order, preserves native function-call IDs when
+provided, and keeps any internal ID for ID-less calls out of the provider wire
+format. It rejects unsupported content and incomplete function-call turns,
+does not execute tools or read the database, and adds no public capability,
+route or schema. Optional response schemas use `generationConfig.responseJsonSchema`
+with `responseMimeType: application/json`. Gemini chat and analysis runs retain
+the existing one-shot dispatch until the executor is wired separately. Reference:
+[Gemini function calling](https://aistudio.google.com/api-reference/generate-content/generate-content).
+
 ## Internal whole-history context
 
 `app.expert.context.ContextBuilder` is an owner-bound database reader. It accepts
