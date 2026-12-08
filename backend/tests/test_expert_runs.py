@@ -40,12 +40,14 @@ from app.services.user_operation_lock import exclusive_user_lifecycle_operation
 from tests.test_ai_connections import KEY, login
 
 
-def _prepare(db: Session, owner: User, *, mode: str = "chat") -> tuple[object, RunPut, object]:
+def _prepare(
+    db: Session, owner: User, *, mode: str = "chat", provider_kind: str = "anthropic",
+) -> tuple[object, RunPut, object]:
     connection_id = uuid4()
     connection, _ = ProviderConnectionService(db, owner=owner).put(
         connection_id,
         ProviderConnectionPut(
-            label="Synthetic test provider", provider_kind="openai_api", model_id="synthetic-model",
+            label="Synthetic test provider", provider_kind=provider_kind, model_id="synthetic-model",
             enabled=True, api_key=KEY,
         ),
     )
@@ -546,7 +548,7 @@ def test_subscription_fallback_uses_each_connections_grant_only_after_safe_failu
     plan = _plan_connection(db, user)
     api, _ = ProviderConnectionService(db, owner=user).put(
         uuid4(), ProviderConnectionPut(
-            label="Synthetic API backup", provider_kind="openai_api", model_id="synthetic-model",
+        label="Synthetic fallback backup", provider_kind="anthropic", model_id="synthetic-model",
             enabled=True, api_key=KEY,
         ),
     )
@@ -587,14 +589,14 @@ def test_subscription_fallback_uses_each_connections_grant_only_after_safe_failu
     assert outcome.state in {"failed", "succeeded"}, f"{outcome.state}: {outcome.error_code} {outcome.provider_attempts}"
     assert len(calls) == expected_calls, f"{outcome.state}: {outcome.error_code} {outcome.provider_attempts}"
     if expected_calls == 2:
-        assert calls[0][0] == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.OPENAI_API)
-        assert calls[1][0] == (ProviderKind.OPENAI_API if plan_primary else ProviderKind.CHATGPT_PLAN)
+        assert calls[0][0] == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.ANTHROPIC)
+        assert calls[1][0] == (ProviderKind.ANTHROPIC if plan_primary else ProviderKind.CHATGPT_PLAN)
         assert (type(calls[0][1]) is _PrivateSubscriptionGrant) is plan_primary
         assert (type(calls[1][1]) is _PrivateSubscriptionGrant) is not plan_primary
         if not plan_primary:
             assert calls[1][1].connection_id == plan.id
     else:
-        assert all(kind == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.OPENAI_API) for kind, _grant in calls)
+        assert all(kind == (ProviderKind.CHATGPT_PLAN if plan_primary else ProviderKind.ANTHROPIC) for kind, _grant in calls)
 
 
 def test_plan_fallback_without_its_own_consent_is_never_prepared_or_sent(
@@ -602,6 +604,9 @@ def test_plan_fallback_without_its_own_consent_is_never_prepared_or_sent(
 ) -> None:
     from app.ai.generation import GenerationFailure
 
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=("profile",), include_meal_names=False,
+    ))
     _conversation, _api_payload, api = _prepare(db, user)
     plan = _plan_connection(db, user)
     routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
@@ -627,7 +632,7 @@ def test_plan_fallback_without_its_own_consent_is_never_prepared_or_sent(
     monkeypatch.setattr(runs, "generate", generate)
     runs.execute_run(user.id, run_id)
     result = runs.ExpertRunService(db, owner=user).get_run(run_id)
-    assert calls == ["openai_api"] and prepared == []
+    assert calls == ["anthropic"] and prepared == []
     assert result.state == "failed"
     assert [attempt.state for attempt in result.provider_attempts] == ["failed", "skipped"]
 
@@ -637,6 +642,9 @@ def test_missing_plan_consent_does_not_block_a_later_authorized_provider(
 ) -> None:
     from app.ai.generation import GenerationFailure
 
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=("profile",), include_meal_names=False,
+    ))
     _conversation, _payload, primary = _prepare(db, user)
     plan = _plan_connection(db, user)
     final_key = "synthetic-final-provider-key"
@@ -674,7 +682,7 @@ def test_missing_plan_consent_does_not_block_a_later_authorized_provider(
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == "succeeded" and outcome.answer is not None
-    assert calls == ["openai_api", "anthropic"]
+    assert calls == ["anthropic", "anthropic"]
     assert [attempt.state for attempt in outcome.provider_attempts] == ["failed", "skipped", "succeeded"]
     assert outcome.provider_attempts[1].error_code == "consent_missing"
 
@@ -745,7 +753,7 @@ def test_opted_in_route_falls_back_only_after_safe_failure(
     assert result.state == expected_state
     assert len(seen) == expected_calls
     if fallback_safe and backup_consent_purpose == "nutrition_chat":
-        assert seen == [("openai_api", "synthetic-model"), ("anthropic", "backup-model")]
+        assert seen == [("anthropic", "synthetic-model"), ("anthropic", "backup-model")]
         assert [(attempt.state, attempt.winner) for attempt in result.provider_attempts] == [
             ("failed", False), ("succeeded", True),
         ]
@@ -847,7 +855,7 @@ def test_opted_in_route_revalidates_before_each_backup_dispatch(
     monkeypatch.setattr(runs, "generate", generate)
     runs.execute_run(user.id, run_id)
     result = runs.ExpertRunService(db, owner=user).get_run(run_id)
-    assert seen == ["openai_api"]
+    assert seen == ["anthropic"]
     assert result.state == expected_state
 
 
@@ -953,7 +961,7 @@ def test_fallback_candidate_without_attachment_scope_is_never_called(
     runs.execute_run(user.id, run_id)
     result = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert result.state == "failed"
-    assert seen == ["openai_api"]
+    assert seen == ["anthropic"]
     assert result.provider_attempts[1].state == "skipped"
 
 

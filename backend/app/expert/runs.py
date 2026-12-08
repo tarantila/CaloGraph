@@ -7,6 +7,7 @@ An interrupted claim is never automatically retried.
 """
 
 import hashlib
+import hmac
 import json
 import time
 from collections.abc import Sequence
@@ -63,6 +64,7 @@ from app.expert.chat_contracts import (
 from app.expert.context import ContextBuilder
 from app.expert.context_encoding import encode_context
 from app.expert.contracts import MealEvidencePage
+from app.expert.openai_tools import execute_openai_tool_turns
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.subscription_tools import ToolLoopFailure, execute_subscription_tool_turns
 from app.expert.tools import NutritionExpertToolExecutor, ToolResult
@@ -175,11 +177,13 @@ def _grant_matches_current(
     return current is not None and current.credential_version == grant.credential_version
 
 
-def _authorize_plan_tool_send(
+def _authorize_native_tool_send(
     owner_id: UUID,
     run_id: UUID,
     *,
-    grant: _PrivateSubscriptionGrant,
+    provider_kind: ProviderKind,
+    grant: _PrivateSubscriptionGrant | None,
+    api_key: SecretStr | None,
     connection_id: UUID,
     connection_version: int,
     model_id: str,
@@ -215,7 +219,7 @@ def _authorize_plan_tool_send(
             AIProviderConnection, (owner_id, connection_id), populate_existing=True,
         )
         if (
-            connection is None or not connection.enabled or connection.provider_kind != ProviderKind.CHATGPT_PLAN
+            connection is None or not connection.enabled or connection.provider_kind != provider_kind
             or connection.configuration_version != connection_version or connection.model_id != model_id
             or (run.connection_id != connection_id and route_version is None)
         ):
@@ -239,8 +243,29 @@ def _authorize_plan_tool_send(
                 or attempt.state != "dispatching" or attempt.consent_id != consent_id
             ):
                 raise GenerationFailure("authorization_changed")
-        if not _grant_matches_current(db, owner_id, connection_id, grant):
-            raise GenerationFailure("credential_unavailable")
+        if provider_kind == ProviderKind.CHATGPT_PLAN:
+            if not _grant_matches_current(db, owner_id, connection_id, grant):
+                raise GenerationFailure("credential_unavailable")
+        elif provider_kind == ProviderKind.OPENAI_API:
+            credential = db.get(
+                AIProviderCredential, (owner_id, connection_id), populate_existing=True,
+            )
+            if credential is None or api_key is None:
+                raise GenerationFailure("credential_unavailable")
+            try:
+                current_key = decrypt_credential(credential.encrypted_api_key)
+            except (CredentialEncryptionError, TypeError, ValueError):
+                raise GenerationFailure("credential_unavailable") from None
+            try:
+                key_matches = hmac.compare_digest(
+                    current_key.encode("utf-8"), api_key.get_secret_value().encode("utf-8"),
+                )
+            except UnicodeEncodeError:
+                raise GenerationFailure("credential_unavailable") from None
+            if not key_matches:
+                raise GenerationFailure("credential_unavailable")
+        else:
+            raise GenerationFailure("unsupported_provider")
         current_consent = AIConsentService(db, owner=owner)._row(consent_id)
         if current_consent is None:
             raise GenerationFailure("authorization_changed")
@@ -296,7 +321,7 @@ def _authorize_plan_tool_send(
             permission.connection_id != connection_id
             or permission.configuration_version != connection_version
             or permission.history.mode != "all_available"
-            or permission.provider_kind != ProviderKind.CHATGPT_PLAN
+            or permission.provider_kind != provider_kind
             or permission.model_id != model_id
         ):
             raise GenerationFailure("authorization_changed")
@@ -1181,7 +1206,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             native_meal_names_enabled = (
                 "nutrition" in native_tool_domains and setup.preferences.include_meal_names
             )
-            native_tools_enabled = target.provider_kind == ProviderKind.CHATGPT_PLAN and bool(native_tool_domains)
+            native_tools_enabled = target.provider_kind in {
+                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API,
+            } and bool(native_tool_domains)
             base_instruction = (
                 SYSTEM_PROMPT + (
                     "\nWhen generate_conversation_title is true, provide conversation_title as a short topic label "
@@ -1261,14 +1288,17 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
 
         def run_native_tools(
             *, connection_id: UUID, connection_version: int, model_id: str,
-            consent_id: UUID, grant: _PrivateSubscriptionGrant, timeout_seconds: int,
+            provider_kind: ProviderKind, consent_id: UUID,
+            grant: _PrivateSubscriptionGrant | None, api_key: SecretStr | None,
+            timeout_seconds: int,
             route_version: int | None, route_position: int | None,
             deadline: float,
         ) -> tuple[GenerationResult, frozenset[str]]:
             def authorize_send(reads: tuple[dict[str, object], ...]) -> None:
                 try:
-                    _authorize_plan_tool_send(
-                        owner_id, run_id, grant=grant, connection_id=connection_id,
+                    _authorize_native_tool_send(
+                        owner_id, run_id, provider_kind=provider_kind,
+                        grant=grant, api_key=api_key, connection_id=connection_id,
                         connection_version=connection_version, model_id=model_id,
                         consent_id=consent_id, preferences_snapshot=preferences_snapshot,
                         tool_domains=native_tool_domains,
@@ -1294,33 +1324,61 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
 
             try:
                 assert native_request is not None
-                return execute_subscription_tool_turns(
-                    grant, native_request.model_copy(update={"model_id": model_id}),
-                    timeout_seconds=timeout_seconds, authorize_send=authorize_send,
-                    authorize_read=authorize_read, execute_call=execute_call,
-                    deadline=deadline, data_domains=native_tool_domains,
-                    include_meal_names=native_meal_names_enabled,
-                )
+                provider_request = native_request.model_copy(update={"model_id": model_id})
+                if provider_kind == ProviderKind.CHATGPT_PLAN:
+                    if grant is None:
+                        raise GenerationFailure("credential_unavailable")
+                    return execute_subscription_tool_turns(
+                        grant, provider_request, timeout_seconds=timeout_seconds,
+                        authorize_send=authorize_send, authorize_read=authorize_read,
+                        execute_call=execute_call, deadline=deadline,
+                        data_domains=native_tool_domains,
+                        include_meal_names=native_meal_names_enabled,
+                    )
+                if provider_kind == ProviderKind.OPENAI_API:
+                    if api_key is None:
+                        raise GenerationFailure("credential_unavailable")
+                    return execute_openai_tool_turns(
+                        owner_id, connection_id, run_id, connection_version,
+                        api_key, provider_request, timeout_seconds=timeout_seconds,
+                        authorize_send=authorize_send, authorize_read=authorize_read,
+                        execute_call=execute_call, deadline=deadline,
+                        data_domains=native_tool_domains,
+                        include_meal_names=native_meal_names_enabled,
+                    )
+                raise GenerationFailure("unsupported_provider")
             except ToolLoopFailure as exc:
                 raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe) from None
 
         if routing_version is None:
-            if provider_kind == ProviderKind.CHATGPT_PLAN:
+            if provider_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API}:
                 if native_tools_enabled:
-                    assert legacy_subscription_grant is not None
+                    if provider_kind == ProviderKind.CHATGPT_PLAN and legacy_subscription_grant is None:
+                        raise GenerationFailure("credential_unavailable")
+                    if provider_kind == ProviderKind.OPENAI_API and key is None:
+                        raise GenerationFailure("credential_unavailable")
                     result, tool_evidence_ids = run_native_tools(
+                        provider_kind=provider_kind,
                         connection_id=target.id, connection_version=target.configuration_version,
                         model_id=request.model_id, consent_id=initial_consent_id,
-                        grant=legacy_subscription_grant, timeout_seconds=timeout,
+                        grant=legacy_subscription_grant if provider_kind == ProviderKind.CHATGPT_PLAN else None,
+                        api_key=key if provider_kind == ProviderKind.OPENAI_API else None,
+                        timeout_seconds=timeout,
                         route_version=None, route_position=None,
                         deadline=time.monotonic() + 150,
                     )
                     evidence_ids.update(tool_evidence_ids)
                 else:
-                    result = generate(
-                        provider_kind, base_url=base_url, key=key, request=subscription_request,
-                        timeout_seconds=timeout, subscription_grant=legacy_subscription_grant,
-                    )
+                    if provider_kind == ProviderKind.CHATGPT_PLAN:
+                        result = generate(
+                            provider_kind, base_url=base_url, key=key, request=subscription_request,
+                            timeout_seconds=timeout, subscription_grant=legacy_subscription_grant,
+                        )
+                    else:
+                        result = generate(
+                            provider_kind, base_url=base_url, key=key, request=request,
+                            timeout_seconds=timeout,
+                        )
             else:
                 result = generate(
                     provider_kind, base_url=base_url, key=key, request=request,
@@ -1451,14 +1509,16 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     candidate_request = (subscription_request if candidate_kind == ProviderKind.CHATGPT_PLAN else request).model_copy(
                         update={"model_id": candidate["model_id"]},
                     )
-                    if candidate_kind == ProviderKind.CHATGPT_PLAN:
+                    if candidate_kind in {ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API}:
                         if native_tool_domains:
-                            assert subscription_grant is not None
                             result, tool_evidence_ids = run_native_tools(
+                                provider_kind=candidate_kind,
                                 connection_id=candidate_connection_id,
                                 connection_version=int(candidate["connection_version"]),
                                 model_id=str(candidate["model_id"]),
-                                consent_id=consent_id, grant=subscription_grant,
+                                consent_id=consent_id,
+                                grant=subscription_grant,
+                                api_key=attempt_key if candidate_kind == ProviderKind.OPENAI_API else None,
                                 timeout_seconds=min(attempt_timeout, remaining),
                                 route_version=routing_version, route_position=position,
                                 deadline=fallback_started + 150,
