@@ -113,8 +113,12 @@ allowlisted `get_nutrition_days`, `get_period_summary`, `compare_periods`, `get_
 contracts validate untrusted JSON, bind the owner at construction, recheck the
 active account and matching data-domain preference under the shared account-operation lock,
 and return the same bounded canonical page or a static error code. This executor
-is used by the bounded ChatGPT-plan run loop when nutrition, targets, weight,
-or activity is enabled. It
+is used by the shared bounded native run loop when nutrition, targets, weight,
+or activity is enabled for ChatGPT-plan and OpenAI API-key connections. Each
+provider wrapper validates its continuation before any tool read; the common
+loop owns domain gating, output bounds, run-local evidence IDs and persisted
+read snapshots. API-key sends reauthorize the owned current credential and
+compare it with the key captured for that run. It
 adds no REST route, MCP runtime, or public schema and exposes no arbitrary
 execution, SQL, file-system or network capability.
 
@@ -126,10 +130,13 @@ every send and execute tools separately; the transport does not grant consent
 or account access. The continuation is structurally bound to its owner,
 connection, run, configuration version, requested model, and original request
 and tool definitions. It is private application state, not proof that state
-received from a browser or other untrusted source is authentic. The adapter is
-not activated in the Nutrition Expert run loop and adds no public capability,
-route, or schema. Existing one-shot generation and ChatGPT-plan transport
-remain separate.
+received from a browser or other untrusted source is authentic. The run loop
+also validates the full continuation against the captured owner, connection,
+invocation, configuration, request, tool catalog, round and calls before
+executing tool reads. OpenAI API-key tool requests use the same strict private
+ExpertAnswer response descriptor as ChatGPT-plan runs. API-key requests without
+enabled tool domains retain one-shot generation without response-schema forcing.
+The feature adds no public capability, route or schema.
 Protocol reference: [function calling](https://developers.openai.com/api/docs/guides/function-calling).
 
 ## Internal whole-history context
@@ -262,27 +269,29 @@ or available adapter.
 
 `FakeProvider` is dependency-injected for tests only. It is not registered in
 the API, performs no network I/O, and does not retain prompts. Provider dispatch
-currently supports one-shot generation and discovery.
+supports one-shot generation, discovery and bounded native function-call turns.
 Provider-neutral tool-call envelopes and the bounded Nutrition Expert read
-executor exist internally. The experimental subscription adapter can make one
-native function-call send and return either a final answer or bounded calls with
+executor exist internally. The subscription and OpenAI API-key adapters each make
+one native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
 allowlisted executor and reauthorize each subsequent send separately.
-ChatGPT-plan chat and analysis runs advertise only tools whose data domains are
+ChatGPT-plan and OpenAI API-key chat and analysis runs advertise only tools whose data domains are
 enabled; target-only and activity-only runs use the native loop as well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
 connection, consent, preferences, route, account and
-credential generation before each provider send. The loop allows at most three
+current credentials before each provider send and tool read. The loop allows at most three
 tool rounds and twelve calls, with bounded output and a 150-second overall
 deadline. Tool failures expose only static error codes. A failure after a tool
 round has advanced cannot fall back to another provider. Requests excluding
-nutrition, targets, weight, and activity retain one-shot generation; other providers do not receive tools. This
-experimental path does not establish general provider tool capability or live
-compatibility guarantees. Streaming run events remain unimplemented. Data
+nutrition, targets, weight, and activity retain one-shot generation; other provider
+kinds do not receive tools. API configurations must support function calls and
+strict structured output; a rejection ends the run without an automatic retry or
+downgrade. The experimental subscription transport does not establish general
+provider tool capability or live compatibility guarantees. Streaming run events remain unimplemented. Data
 permissions have the separate contracts described below.
 
-Each completed tool round retains a bounded private continuation tied to its
+Each completed subscription tool round retains a bounded private continuation tied to its
 account, connection, credential generation and model. Stateless follow-up sends
 replay validated reasoning/function-call items in order, followed by correlated
 tool-result strings. Resumable reasoning requires encrypted content; it is never
@@ -297,9 +306,11 @@ sends no tool declarations.
 
 ChatGPT-plan Nutrition Expert runs attach a private, bounded JSON Schema response
 format derived from the internal `ExpertAnswer` contract to both one-shot and
-native-tool requests. The transport copy removes schema defaults, marks every
+native-tool requests. OpenAI API-key runs use the same descriptor for native-tool
+requests only. The transport copy removes schema defaults, marks every
 object property required and closes objects; the public answer model and OpenAPI
-schema are unchanged. Other provider requests do not receive this descriptor.
+schema are unchanged. API-key one-shot requests and other provider kinds do not
+receive this descriptor.
 Returned text still passes the normal `ExpertAnswer` and evidence validation;
 refusals, incomplete responses and malformed JSON fail closed without an
 automatic repair or resend. This remains an experimental subscription transport
@@ -698,8 +709,9 @@ Revision `0064` adds optional per-run route snapshots and durable one-time
 provider attempts; downgrade is refused while opt-in routing snapshots or attempts
 remain.
 
-The model receives bounded untrusted data. Eligible ChatGPT-plan runs may request
-the single allowlisted canonical nutrition read; other providers remain one-shot.
+The model receives bounded untrusted data. Eligible ChatGPT-plan and OpenAI
+API-key runs may request the allowlisted canonical reads for their enabled data
+domains; other provider kinds remain one-shot.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
 The legacy `follow_up` answer field remains readable for stored history and is

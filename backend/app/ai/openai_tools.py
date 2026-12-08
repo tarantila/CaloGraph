@@ -15,6 +15,7 @@ from app.ai.contracts import (
     AIToolCall,
     AIToolDefinition,
     AIToolExchange,
+    AIToolOutput,
     FinishReason,
     GenerationRequest,
     GenerationResult,
@@ -167,6 +168,63 @@ def _state_exchange(
     if len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()) > _STATE_LIMIT:
         raise ValueError
     return assistant
+
+
+def validate_openai_tool_continuation(
+    owner_id: UUID,
+    connection_id: UUID,
+    invocation_id: UUID,
+    configuration_version: int,
+    key: SecretStr,
+    request: ToolTurnRequest,
+    continuation: ToolTurnResult,
+) -> None:
+    """Validate API-native continuation before a caller executes any tool read."""
+    try:
+        if not isinstance(key, SecretStr) or type(continuation) is not ToolTurnResult:
+            raise ValueError
+        secret = key.get_secret_value()
+        if not secret:
+            raise ValueError
+        checked = _checked(request)
+        result = ToolTurnResult.model_validate(
+            continuation.model_dump(mode="python", warnings=False), strict=True,
+        )
+        generation = checked.request
+        if result.final is not None or result.model_id != generation.model_id or result.provider_state is None:
+            raise ValueError
+        fingerprint = _fingerprint(generation, checked.tools)
+        offered = {tool.name for tool in checked.tools}
+        seen_ids: set[str] = set()
+        for round_index, exchange in enumerate(checked.exchanges):
+            _state_exchange(
+                exchange, owner_id=owner_id, connection_id=connection_id,
+                invocation_id=invocation_id, configuration_version=configuration_version,
+                model_id=generation.model_id, fingerprint=fingerprint, round_index=round_index,
+                offered=offered, secret=secret,
+            )
+            current_ids = {call.call_id for call in exchange.calls}
+            if seen_ids & current_ids:
+                raise ValueError
+            seen_ids.update(current_ids)
+        if result.provider_state.provider != ProviderKind.OPENAI_API:
+            raise ValueError
+        current_exchange = AIToolExchange(
+            calls=result.calls,
+            outputs=tuple(AIToolOutput(call_id=call.call_id, content="") for call in result.calls),
+            state=result.provider_state,
+        )
+        _state_exchange(
+            current_exchange, owner_id=owner_id, connection_id=connection_id,
+            invocation_id=invocation_id, configuration_version=configuration_version,
+            model_id=generation.model_id, fingerprint=fingerprint,
+            round_index=len(checked.exchanges), offered=offered, secret=secret,
+        )
+        current_ids = {call.call_id for call in result.calls}
+        if seen_ids & current_ids:
+            raise ValueError
+    except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
+        raise GenerationFailure("invalid_response") from None
 
 
 def _response(
