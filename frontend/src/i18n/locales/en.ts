@@ -321,6 +321,7 @@ const en = {
     connect: 'Save access and load models', connecting: 'Checking access …', consent: 'I agree to a metadata-only model-list request.',
     connectHelp: 'Saves your key encrypted and requests the model list. No health data or AI prompt is sent.', draftSaved: 'Access saved. Choose a model. You can continue later.',
     model: 'Model', chooseModel: 'Select a model', loadFirst: 'Load models first', otherModel: 'Other model ID …', manualModel: 'Custom model ID', manualHelp: 'Enter a model ID from your provider documentation.',
+    compatibleTools: 'Advanced data queries', compatibleToolsHelp: 'Allows targeted reads of approved history. The server and model must support function calls and structured output.', compatibleToolsDraft: 'Save your server address, model, or key changes first.', compatibleToolsSaved: 'Setting saved',
     configure: 'Configure', saved: 'Model saved.', saveFailed: 'Change could not be saved.', connectFailed: 'Access could not be checked. Check your details or try again.',
     loadFailed: 'AI settings could not be loaded.', truncated: 'The list is incomplete. Enter a model ID manually if your model is missing.',
     chatgpt: 'Connect your ChatGPT plan in the browser. OpenAI API uses a separate API key.',

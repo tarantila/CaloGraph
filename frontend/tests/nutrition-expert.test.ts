@@ -13,7 +13,7 @@ import NutritionExpertView from '../src/views/NutritionExpertView.vue'
 import { useAuthStore } from '../src/stores/auth'
 import { setAuthenticatedIdentity } from '../src/auth-session'
 
-const connection = { id: 'connection-1', provider_kind: 'local' as const, label: 'Synthetic provider', model_id: 'synthetic-model', base_url: 'http://synthetic.invalid/v1', enabled: true, has_credential: false, configuration_version: 3, timeout_seconds: 30, created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }
+const connection = { id: 'connection-1', provider_kind: 'local' as const, label: 'Synthetic provider', model_id: 'synthetic-model', base_url: 'http://synthetic.invalid/v1', enabled: true, compatible_tools_enabled: false, has_credential: false, configuration_version: 3, timeout_seconds: 30, created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }
 let state: ExpertSetup
 let activeRun: ExpertSetup['active_run'] = null
 let grants: Record<string, object>

@@ -12,8 +12,8 @@ import type { ProviderConnectionView } from '../src/generated/ai-contracts'
 import { setLocale } from '../src/i18n'
 
 const connections = [
-  { id: 'connection-a', label: 'Local', provider_kind: 'local', model_id: 'model-a', base_url: 'http://synthetic/v1', enabled: true, timeout_seconds: 30, configuration_version: 2, has_credential: true, created_at: '', updated_at: '' },
-  { id: 'connection-b', label: 'Gateway', provider_kind: 'gateway', model_id: 'model-b', base_url: 'http://synthetic/v1', enabled: true, timeout_seconds: 30, configuration_version: 2, has_credential: true, created_at: '', updated_at: '' },
+  { id: 'connection-a', label: 'Local', provider_kind: 'local', model_id: 'model-a', base_url: 'http://synthetic/v1', enabled: true, compatible_tools_enabled: false, timeout_seconds: 30, configuration_version: 2, has_credential: true, created_at: '', updated_at: '' },
+  { id: 'connection-b', label: 'Gateway', provider_kind: 'gateway', model_id: 'model-b', base_url: 'http://synthetic/v1', enabled: true, compatible_tools_enabled: false, timeout_seconds: 30, configuration_version: 2, has_credential: true, created_at: '', updated_at: '' },
 ] as const satisfies readonly ProviderConnectionView[]
 
 function makeView(version: number, entries: Array<{ connection_id: string; enabled: boolean }>) {

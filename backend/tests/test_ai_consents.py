@@ -191,6 +191,25 @@ def test_custom_endpoint_is_stored_as_text_and_destination_changes_invalidate_gr
     assert service.get(identifier).state == "configuration_changed"
 
 
+def test_compatible_tools_change_versions_connection_and_invalidates_grant(db: Session, user: User) -> None:
+    connection_id = make_connection(db, user, changes={
+        "provider_kind": "local", "base_url": "http://synthetic.invalid/v1",
+    })
+    consents = AIConsentService(db, owner=user)
+    consent_id = uuid4()
+    consents.put(consent_id, AIConsentPut.model_validate(consent_payload(connection_id)))
+    updated, _ = ProviderConnectionService(db, owner=user).put(
+        connection_id,
+        ProviderConnectionPut.model_validate({
+            "label": "Nutrition provider", "provider_kind": "local", "model_id": "synthetic-model",
+            "base_url": "http://synthetic.invalid/v1", "enabled": True,
+            "compatible_tools_enabled": True,
+        }),
+    )
+    assert updated.configuration_version == 2 and updated.compatible_tools_enabled
+    assert consents.get(consent_id).state == "configuration_changed"
+
+
 def test_immutable_replay_terminal_revocation_and_connection_changes(db: Session, user: User) -> None:
     connection_id = make_connection(db, user)
     service = AIConsentService(db, owner=user)

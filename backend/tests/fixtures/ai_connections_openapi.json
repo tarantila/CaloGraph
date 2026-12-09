@@ -8301,6 +8301,14 @@
           "title": "Enabled",
           "default": false
         },
+        "compatible_tools_enabled": {
+          "anyOf": [
+            { "type": "boolean" },
+            { "type": "null" }
+          ],
+          "title": "Compatible Tools Enabled",
+          "description": "Compatible tool-read configuration, not a model capability check. Omitted preserves the stored value (new connections default to false); null resets to false; true is allowed only for local/gateway."
+        },
         "timeout_seconds": {
           "type": "integer",
           "maximum": 300.0,
@@ -8376,6 +8384,11 @@
           "type": "boolean",
           "title": "Enabled"
         },
+        "compatible_tools_enabled": {
+          "type": "boolean",
+          "title": "Compatible Tools Enabled",
+          "description": "Whether bounded compatible tool reads are configured for this local/gateway connection; not a capability check."
+        },
         "timeout_seconds": {
           "type": "integer",
           "title": "Timeout Seconds"
@@ -8410,6 +8423,7 @@
         "model_id",
         "base_url",
         "enabled",
+        "compatible_tools_enabled",
         "timeout_seconds",
         "configuration_version",
         "has_credential",

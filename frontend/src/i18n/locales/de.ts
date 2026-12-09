@@ -325,6 +325,7 @@ const de = {
     connect: 'Zugang speichern und Modelle laden', connecting: 'Zugang wird geprüft …', consent: 'Ich stimme einer Abfrage der Modellliste mit technischen Metadaten zu.',
     connectHelp: 'Speichert den Schlüssel verschlüsselt und fragt die Modellliste ab. Es werden keine Gesundheitsdaten oder KI-Prompts gesendet.', draftSaved: 'Zugang gespeichert. Wähle ein Modell aus. Du kannst später fortfahren.',
     model: 'Modell', chooseModel: 'Modell auswählen', loadFirst: 'Zuerst Modelle laden', otherModel: 'Andere Modell-ID …', manualModel: 'Eigene Modell-ID', manualHelp: 'Trage eine Modell-ID aus der Dokumentation deines Anbieters ein.',
+    compatibleTools: 'Erweiterte Datenabfragen', compatibleToolsHelp: 'Erlaubt gezielte Lesezugriffe auf freigegebene Verläufe. Server und Modell müssen Funktionsaufrufe und strukturierte Ausgaben unterstützen.', compatibleToolsDraft: 'Speichere zuerst deine Änderungen an Serveradresse, Modell oder Schlüssel.', compatibleToolsSaved: 'Einstellung gespeichert',
     configure: 'Einrichten', saved: 'Modell gespeichert.', saveFailed: 'Änderung konnte nicht gespeichert werden.', connectFailed: 'Zugang konnte nicht geprüft werden. Prüfe deine Angaben oder versuche es erneut.',
     loadFailed: 'KI-Einstellungen konnten nicht geladen werden.', truncated: 'Die Liste ist unvollständig. Falls dein Modell fehlt, kannst du eine Modell-ID manuell eingeben.',
     chatgpt: 'Verbinde deinen ChatGPT-Plan im Browser. OpenAI API nutzt einen separaten API-Schlüssel.',

@@ -34,6 +34,13 @@ class ProviderConnectionPut(ConnectionContract):
         default=None, description="Required for local/gateway; forbidden for native providers. Saving grants no outbound access.",
     )
     enabled: bool = False
+    compatible_tools_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "Compatible tool-read configuration, not a model capability check. Omitted preserves the stored value "
+            "(new connections default to false); null resets to false; true is allowed only for local/gateway."
+        ),
+    )
     timeout_seconds: int = Field(default=60, ge=5, le=300)
     api_key: SecretStr | None = Field(
         default=None, max_length=8192, repr=False, exclude=True,
@@ -78,6 +85,8 @@ class ProviderConnectionPut(ConnectionContract):
             raise ValueError("endpoint must not contain credentials, query, or fragment")
         if self.base_url is not None and len(str(self.base_url)) > 2048:
             raise ValueError("normalized endpoint must not exceed 2048 characters")
+        if self.compatible_tools_enabled is True and not custom:
+            raise ValueError("compatible tools are available only for local and gateway providers")
         return self
 
 
@@ -88,6 +97,9 @@ class ProviderConnectionView(ConnectionContract):
     model_id: str | None
     base_url: EndpointUrl | None
     enabled: bool
+    compatible_tools_enabled: bool = Field(
+        description="Whether bounded compatible tool reads are configured for this local/gateway connection; not a capability check."
+    )
     timeout_seconds: int
     configuration_version: int = Field(ge=1)
     has_credential: bool = Field(description="Stored credential presence, not connectivity or decryptability.")

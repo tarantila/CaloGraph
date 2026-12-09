@@ -8,6 +8,21 @@ const text = {
   en: { connect: 'Save access and load models', change: 'Change', remove: 'Remove', permission: 'Grant permission', revoke: 'Revoke permissions', delete: 'Delete connection', grant: 'Grant permission' },
 } as const
 test.describe.configure({ mode: 'serial' })
+let createdCompatibleConnection: { page: Page; id: string } | null = null
+
+test.afterEach(async () => {
+  const created = createdCompatibleConnection
+  createdCompatibleConnection = null
+  if (!created) return
+  const csrfResponse = await created.page.request.get(new URL('/api/v1/auth/csrf', created.page.url()).toString())
+  expect(csrfResponse.status()).toBe(200)
+  const csrf = await csrfResponse.json() as { csrf_token: string }
+  const response = await created.page.request.delete(
+    new URL(`/api/v1/settings/ai/connections/${created.id}`, created.page.url()).toString(),
+    { headers: { 'X-CSRF-Token': csrf.csrf_token } },
+  )
+  expect(response.status()).toBe(204)
+})
 
 async function login(page: Page, language: 'de' | 'en'): Promise<void> {
   await page.goto('/login')
@@ -32,6 +47,49 @@ async function login(page: Page, language: 'de' | 'en'): Promise<void> {
 function connectionWrite(page: Page) {
   return page.waitForResponse(response => response.request().method() === 'PUT' && /\/settings\/ai\/connections\/[^/]+$/.test(new URL(response.url()).pathname))
 }
+
+test('local compatible tool mode is opt-in, persists across reload, and is absent for native providers', async ({ page }) => {
+  await login(page, 'en')
+  const before = await page.request.get(new URL('/api/v1/settings/ai/connections', page.url()).toString())
+  expect(before.status()).toBe(200)
+  const existing = await before.json() as { items: Array<{ provider_kind: string }> }
+  expect(existing.items.some(item => item.provider_kind === 'local')).toBe(false)
+  await page.locator('select[name="ai-provider"]').selectOption('local')
+  await page.locator('input[name="ai-endpoint"]').fill(endpoint)
+  await page.locator('input[name="ai-key"]').fill('synthetic-e2e-provider-key')
+  await page.locator('input[name="ai-test-consent"]').check()
+  const savedAccess = connectionWrite(page)
+  const checked = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().includes('/checks/'))
+  await page.getByRole('button', { name: text.en.connect, exact: true }).click()
+  const connectionResponse = await savedAccess
+  const saved = await connectionResponse.json() as { id: string; compatible_tools_enabled: boolean }
+  createdCompatibleConnection = { page, id: saved.id }
+  expect(connectionResponse.status()).toBe(201)
+  expect(saved.compatible_tools_enabled).toBe(false)
+  expect((await checked).status()).toBe(200)
+  const modelSaved = connectionWrite(page)
+  await page.locator('select[name="ai-model"]').selectOption('synthetic-nutrition-model')
+  expect((await modelSaved).status()).toBe(200)
+  const mode = page.getByRole('switch', { name: 'Advanced data queries' })
+  await expect(mode).not.toBeChecked()
+  const enabledWrite = connectionWrite(page)
+  await mode.check()
+  const enabledResponse = await enabledWrite
+  expect(enabledResponse.status()).toBe(200)
+  expect(enabledResponse.request().postDataJSON().compatible_tools_enabled).toBe(true)
+  expect(enabledResponse.request().postDataJSON()).not.toHaveProperty('api_key')
+  await expect(mode).toBeChecked()
+
+  await page.reload()
+  await expect(page.getByRole('switch', { name: 'Advanced data queries' })).toBeChecked()
+  const disabledWrite = connectionWrite(page)
+  await page.getByRole('switch', { name: 'Advanced data queries' }).uncheck()
+  const disabledResponse = await disabledWrite
+  expect(disabledResponse.status()).toBe(200)
+  expect(disabledResponse.request().postDataJSON().compatible_tools_enabled).toBe(false)
+  await page.locator('select[name="ai-provider"]').selectOption('openai_api')
+  await expect(page.getByRole('switch', { name: 'Advanced data queries' })).toHaveCount(0)
+})
 
 for (const language of ['de', 'en'] as const) {
   test(`${language}: configure a native provider, grant and revoke data permission`, async ({ page }) => {

@@ -233,6 +233,11 @@ def _authorize_native_tool_send(
             and (base_url is None or connection.base_url is None or str(connection.base_url) != base_url)
         ):
             raise GenerationFailure("authorization_changed")
+        if (
+            provider_kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
+            and not connection.compatible_tools_enabled
+        ):
+            raise GenerationFailure("authorization_changed")
         if route_version is None:
             settings = AISettingsService(db, owner=owner).get(_operation_locked=True)
             if settings.active_connection_id != connection_id:
@@ -1228,6 +1233,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             } and bool(native_tool_domains) and (
                 target.provider_kind != ProviderKind.GEMINI
                 or supports_gemini_native_tools(row.model_id)
+            ) and (
+                target.provider_kind not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
+                or target.compatible_tools_enabled
             )
             base_instruction = (
                 SYSTEM_PROMPT + (
@@ -1463,6 +1471,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 else:
                     subscription_grant = None
                 attempt_key: SecretStr | None = None
+                attempt_compatible_tools_enabled = False
                 with SessionLocal() as db, shared_user_operation(db, owner_id):
                     owner = db.get(User, owner_id, populate_existing=True)
                     run = db.scalar(
@@ -1565,6 +1574,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     db.commit()
                     attempt_base_url = str(connection.base_url) if connection.base_url else None
                     attempt_timeout = connection.timeout_seconds
+                    attempt_compatible_tools_enabled = connection.compatible_tools_enabled
                 try:
                     remaining = max(1, int(150 - (time.monotonic() - fallback_started)))
                     candidate_request = (subscription_request if candidate_kind == ProviderKind.CHATGPT_PLAN else request).model_copy(
@@ -1577,6 +1587,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         candidate_uses_native_tools = bool(native_tool_domains) and (
                             candidate_kind != ProviderKind.GEMINI
                             or supports_gemini_native_tools(str(candidate["model_id"]))
+                        ) and (
+                            candidate_kind not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
+                            or attempt_compatible_tools_enabled
                         )
                         if candidate_uses_native_tools:
                             result, tool_evidence_ids = run_native_tools(
