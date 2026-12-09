@@ -62,6 +62,7 @@ from app.expert.chat_contracts import (
     RunPut,
     RunView,
 )
+from app.expert.compatible_tools import execute_compatible_tool_turns
 from app.expert.context import ContextBuilder
 from app.expert.context_encoding import encode_context
 from app.expert.contracts import MealEvidencePage
@@ -184,6 +185,7 @@ def _authorize_native_tool_send(
     run_id: UUID,
     *,
     provider_kind: ProviderKind,
+    base_url: str | None,
     grant: _PrivateSubscriptionGrant | None,
     api_key: SecretStr | None,
     connection_id: UUID,
@@ -226,6 +228,11 @@ def _authorize_native_tool_send(
             or (run.connection_id != connection_id and route_version is None)
         ):
             raise GenerationFailure("authorization_changed")
+        if (
+            provider_kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
+            and (base_url is None or connection.base_url is None or str(connection.base_url) != base_url)
+        ):
+            raise GenerationFailure("authorization_changed")
         if route_version is None:
             settings = AISettingsService(db, owner=owner).get(_operation_locked=True)
             if settings.active_connection_id != connection_id:
@@ -248,24 +255,31 @@ def _authorize_native_tool_send(
         if provider_kind == ProviderKind.CHATGPT_PLAN:
             if not _grant_matches_current(db, owner_id, connection_id, grant):
                 raise GenerationFailure("credential_unavailable")
-        elif provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI}:
+        elif provider_kind in {
+            ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+            ProviderKind.LOCAL, ProviderKind.GATEWAY,
+        }:
             credential = db.get(
                 AIProviderCredential, (owner_id, connection_id), populate_existing=True,
             )
-            if credential is None or api_key is None:
+            if api_key is None:
+                if provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI} or credential is not None:
+                    raise GenerationFailure("credential_unavailable")
+            elif credential is None:
                 raise GenerationFailure("credential_unavailable")
-            try:
-                current_key = decrypt_credential(credential.encrypted_api_key)
-            except (CredentialEncryptionError, TypeError, ValueError):
-                raise GenerationFailure("credential_unavailable") from None
-            try:
-                key_matches = hmac.compare_digest(
-                    current_key.encode("utf-8"), api_key.get_secret_value().encode("utf-8"),
-                )
-            except UnicodeEncodeError:
-                raise GenerationFailure("credential_unavailable") from None
-            if not key_matches:
-                raise GenerationFailure("credential_unavailable")
+            else:
+                try:
+                    current_key = decrypt_credential(credential.encrypted_api_key)
+                except (CredentialEncryptionError, TypeError, ValueError):
+                    raise GenerationFailure("credential_unavailable") from None
+                try:
+                    key_matches = hmac.compare_digest(
+                        current_key.encode("utf-8"), api_key.get_secret_value().encode("utf-8"),
+                    )
+                except UnicodeEncodeError:
+                    raise GenerationFailure("credential_unavailable") from None
+                if not key_matches:
+                    raise GenerationFailure("credential_unavailable")
         else:
             raise GenerationFailure("unsupported_provider")
         current_consent = AIConsentService(db, owner=owner)._row(consent_id)
@@ -1209,7 +1223,8 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 "nutrition" in native_tool_domains and setup.preferences.include_meal_names
             )
             native_tools_enabled = target.provider_kind in {
-                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
+                ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
             } and bool(native_tool_domains) and (
                 target.provider_kind != ProviderKind.GEMINI
                 or supports_gemini_native_tools(row.model_id)
@@ -1293,7 +1308,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
 
         def run_native_tools(
             *, connection_id: UUID, connection_version: int, model_id: str,
-            provider_kind: ProviderKind, consent_id: UUID,
+            provider_kind: ProviderKind, base_url: str | None, consent_id: UUID,
             grant: _PrivateSubscriptionGrant | None, api_key: SecretStr | None,
             timeout_seconds: int,
             route_version: int | None, route_position: int | None,
@@ -1302,7 +1317,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             def authorize_send(reads: tuple[dict[str, object], ...]) -> None:
                 try:
                     _authorize_native_tool_send(
-                        owner_id, run_id, provider_kind=provider_kind,
+                        owner_id, run_id, provider_kind=provider_kind, base_url=base_url,
                         grant=grant, api_key=api_key, connection_id=connection_id,
                         connection_version=connection_version, model_id=model_id,
                         consent_id=consent_id, preferences_snapshot=preferences_snapshot,
@@ -1373,13 +1388,26 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
                     )
+                if provider_kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
+                    if base_url is None:
+                        raise GenerationFailure("authorization_changed")
+                    return execute_compatible_tool_turns(
+                        owner_id, connection_id, run_id, connection_version,
+                        provider_kind, base_url, api_key, provider_request,
+                        timeout_seconds=timeout_seconds,
+                        authorize_send=authorize_send, authorize_read=authorize_read,
+                        execute_call=execute_call, deadline=deadline,
+                        data_domains=native_tool_domains,
+                        include_meal_names=native_meal_names_enabled,
+                    )
                 raise GenerationFailure("unsupported_provider")
             except ToolLoopFailure as exc:
                 raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe) from None
 
         if routing_version is None:
             if provider_kind in {
-                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
+                ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
             }:
                 if native_tools_enabled:
                     if provider_kind == ProviderKind.CHATGPT_PLAN and legacy_subscription_grant is None:
@@ -1388,10 +1416,14 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         raise GenerationFailure("credential_unavailable")
                     result, tool_evidence_ids = run_native_tools(
                         provider_kind=provider_kind,
+                        base_url=base_url,
                         connection_id=target.id, connection_version=target.configuration_version,
                         model_id=request.model_id, consent_id=initial_consent_id,
                         grant=legacy_subscription_grant if provider_kind == ProviderKind.CHATGPT_PLAN else None,
-                        api_key=key if provider_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI} else None,
+                        api_key=key if provider_kind in {
+                            ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+                            ProviderKind.LOCAL, ProviderKind.GATEWAY,
+                        } else None,
                         timeout_seconds=timeout,
                         route_version=None, route_position=None,
                         deadline=time.monotonic() + 150,
@@ -1539,7 +1571,8 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         update={"model_id": candidate["model_id"]},
                     )
                     if candidate_kind in {
-                        ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+                        ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
+                        ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
                     }:
                         candidate_uses_native_tools = bool(native_tool_domains) and (
                             candidate_kind != ProviderKind.GEMINI
@@ -1548,12 +1581,16 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         if candidate_uses_native_tools:
                             result, tool_evidence_ids = run_native_tools(
                                 provider_kind=candidate_kind,
+                                base_url=attempt_base_url,
                                 connection_id=candidate_connection_id,
                                 connection_version=int(candidate["connection_version"]),
                                 model_id=str(candidate["model_id"]),
                                 consent_id=consent_id,
                                 grant=subscription_grant,
-                                api_key=attempt_key if candidate_kind in {ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI} else None,
+                                api_key=attempt_key if candidate_kind in {
+                                    ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI,
+                                    ProviderKind.LOCAL, ProviderKind.GATEWAY,
+                                } else None,
                                 timeout_seconds=min(attempt_timeout, remaining),
                                 route_version=routing_version, route_position=position,
                                 deadline=fallback_started + 150,
