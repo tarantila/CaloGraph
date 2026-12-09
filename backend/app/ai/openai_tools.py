@@ -29,6 +29,7 @@ from app.ai.outbound import (
     MAX_MEDIA_PROVIDER_REQUEST_BYTES,
     MAX_PROVIDER_REQUEST_BYTES,
     OutboundError,
+    _endpoint,
     fetch_provider_json,
 )
 
@@ -106,8 +107,12 @@ def _checked(request: ToolTurnRequest) -> ToolTurnRequest:
     return ToolTurnRequest.model_validate({**checked.model_dump(mode="python", warnings=False), "request": base}, strict=True)
 
 
-def _fingerprint(request: GenerationRequest, tools: tuple[AIToolDefinition, ...]) -> str:
-    data = {"request": request.model_dump(mode="json"), "tools": [tool.model_dump(mode="json") for tool in tools]}
+def _fingerprint(
+    request: GenerationRequest, tools: tuple[AIToolDefinition, ...], *, transport: dict[str, str] | None = None,
+) -> str:
+    data: dict[str, object] = {"request": request.model_dump(mode="json"), "tools": [tool.model_dump(mode="json") for tool in tools]}
+    if transport is not None:
+        data["transport"] = transport
     encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -122,10 +127,10 @@ def _openai_tool(tool: AIToolDefinition) -> dict[str, Any]:
 def _state_exchange(
     exchange: AIToolExchange, *, owner_id: UUID, connection_id: UUID, invocation_id: UUID,
     configuration_version: int, model_id: str, fingerprint: str, round_index: int,
-    offered: set[str], secret: str,
+    offered: set[str], secret: str, provider: ProviderKind = ProviderKind.OPENAI_API,
 ) -> dict[str, object]:
     state = exchange.state
-    if state.provider != ProviderKind.OPENAI_API or state.model_id != model_id:
+    if state.provider != provider or state.model_id != model_id:
         raise ValueError
     envelope = _json_object(state.payload_json)
     if set(envelope) != {"version", "owner", "connection", "invocation", "configuration_version", "model", "fingerprint", "round", "assistant"}:
@@ -170,21 +175,25 @@ def _state_exchange(
     return assistant
 
 
-def validate_openai_tool_continuation(
+def _validate_tool_continuation(
     owner_id: UUID,
     connection_id: UUID,
     invocation_id: UUID,
     configuration_version: int,
-    key: SecretStr,
+    key: SecretStr | None,
     request: ToolTurnRequest,
     continuation: ToolTurnResult,
+    *,
+    provider: ProviderKind,
+    transport: dict[str, str] | None = None,
 ) -> None:
-    """Validate API-native continuation before a caller executes any tool read."""
     try:
-        if not isinstance(key, SecretStr) or type(continuation) is not ToolTurnResult:
+        if (key is not None and not isinstance(key, SecretStr)) or type(continuation) is not ToolTurnResult:
             raise ValueError
-        secret = key.get_secret_value()
-        if not secret:
+        secret = key.get_secret_value() if key is not None else ""
+        if provider == ProviderKind.OPENAI_API and not secret:
+            raise ValueError
+        if key is not None and not secret:
             raise ValueError
         checked = _checked(request)
         result = ToolTurnResult.model_validate(
@@ -193,7 +202,7 @@ def validate_openai_tool_continuation(
         generation = checked.request
         if result.final is not None or result.model_id != generation.model_id or result.provider_state is None:
             raise ValueError
-        fingerprint = _fingerprint(generation, checked.tools)
+        fingerprint = _fingerprint(generation, checked.tools, transport=transport)
         offered = {tool.name for tool in checked.tools}
         seen_ids: set[str] = set()
         for round_index, exchange in enumerate(checked.exchanges):
@@ -201,13 +210,13 @@ def validate_openai_tool_continuation(
                 exchange, owner_id=owner_id, connection_id=connection_id,
                 invocation_id=invocation_id, configuration_version=configuration_version,
                 model_id=generation.model_id, fingerprint=fingerprint, round_index=round_index,
-                offered=offered, secret=secret,
+                offered=offered, secret=secret, provider=provider,
             )
             current_ids = {call.call_id for call in exchange.calls}
             if seen_ids & current_ids:
                 raise ValueError
             seen_ids.update(current_ids)
-        if result.provider_state.provider != ProviderKind.OPENAI_API:
+        if result.provider_state.provider != provider:
             raise ValueError
         current_exchange = AIToolExchange(
             calls=result.calls,
@@ -218,7 +227,7 @@ def validate_openai_tool_continuation(
             current_exchange, owner_id=owner_id, connection_id=connection_id,
             invocation_id=invocation_id, configuration_version=configuration_version,
             model_id=generation.model_id, fingerprint=fingerprint,
-            round_index=len(checked.exchanges), offered=offered, secret=secret,
+            round_index=len(checked.exchanges), offered=offered, secret=secret, provider=provider,
         )
         current_ids = {call.call_id for call in result.calls}
         if seen_ids & current_ids:
@@ -227,10 +236,50 @@ def validate_openai_tool_continuation(
         raise GenerationFailure("invalid_response") from None
 
 
+def validate_openai_tool_continuation(
+    owner_id: UUID,
+    connection_id: UUID,
+    invocation_id: UUID,
+    configuration_version: int,
+    key: SecretStr,
+    request: ToolTurnRequest,
+    continuation: ToolTurnResult,
+) -> None:
+    """Validate API-native continuation before a caller executes any tool read."""
+    _validate_tool_continuation(
+        owner_id, connection_id, invocation_id, configuration_version, key, request, continuation,
+        provider=ProviderKind.OPENAI_API,
+    )
+
+
+def validate_compatible_tool_continuation(
+    owner_id: UUID,
+    connection_id: UUID,
+    invocation_id: UUID,
+    configuration_version: int,
+    provider: ProviderKind,
+    base_url: str,
+    api_key: SecretStr | None,
+    request: ToolTurnRequest,
+    continuation: ToolTurnResult,
+) -> None:
+    """Validate a local/gateway continuation before a caller executes any tool read."""
+    try:
+        if type(provider) is not ProviderKind or provider not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
+            raise ValueError
+        destination = _endpoint(base_url).base_url
+    except (AttributeError, TypeError, ValueError, OutboundError):
+        raise GenerationFailure("invalid_response") from None
+    _validate_tool_continuation(
+        owner_id, connection_id, invocation_id, configuration_version, api_key, request, continuation,
+        provider=provider, transport={"provider": provider.value, "destination": destination},
+    )
+
+
 def _response(
     response: object, *, model_id: str, owner_id: UUID, connection_id: UUID, invocation_id: UUID,
     configuration_version: int, fingerprint: str, round_index: int,
-    tools: tuple[AIToolDefinition, ...], secret: str,
+    tools: tuple[AIToolDefinition, ...], secret: str, provider: ProviderKind = ProviderKind.OPENAI_API,
 ) -> ToolTurnResult:
     if not isinstance(response, dict):
         raise ValueError
@@ -278,7 +327,7 @@ def _response(
         encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode()) > _STATE_LIMIT or _contains(envelope, secret):
             raise ValueError
-        state = AIProviderState(provider=ProviderKind.OPENAI_API, model_id=model_id, payload_json=encoded)
+        state = AIProviderState(provider=provider, model_id=model_id, payload_json=encoded)
         if any(_contains(call.model_dump(mode="python", warnings=False), secret) for call in calls):
             raise ValueError
         return ToolTurnResult(model_id=model_id, usage=usage, calls=tuple(calls), provider_state=state)
@@ -298,22 +347,42 @@ def _response(
     return ToolTurnResult(model_id=model_id, usage=usage, final=final)
 
 
-def generate_openai_tool_turn(
-    owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int, key: SecretStr,
-    request: ToolTurnRequest, timeout_seconds: int,
+def _generate_tool_turn(
+    owner_id: UUID,
+    connection_id: UUID,
+    invocation_id: UUID,
+    configuration_version: int,
+    key: SecretStr | None,
+    request: ToolTurnRequest,
+    timeout_seconds: int,
+    *,
+    provider: ProviderKind,
+    base_url: str,
+    native: bool,
+    token_limit_field: str,
 ) -> ToolTurnResult:
-    """Send one OpenAI-native tool turn. Authorization remains with the caller."""
     try:
         if not isinstance(owner_id, UUID) or not isinstance(connection_id, UUID) or not isinstance(invocation_id, UUID) or type(configuration_version) is not int or configuration_version < 1:
             raise ValueError
-        if not isinstance(key, SecretStr) or type(timeout_seconds) is not int or timeout_seconds < 1:
+        if (key is not None and not isinstance(key, SecretStr)) or type(timeout_seconds) is not int or timeout_seconds < 1:
             raise ValueError
-        secret = key.get_secret_value()
-        if not secret:
+        secret = key.get_secret_value() if key is not None else ""
+        if provider == ProviderKind.OPENAI_API and not secret:
             raise ValueError
+        if key is not None and not secret:
+            raise ValueError
+        if provider == ProviderKind.OPENAI_API:
+            if base_url != "https://api.openai.com/v1" or not native or token_limit_field != "max_completion_tokens":
+                raise ValueError
+            destination = None
+        else:
+            if type(provider) is not ProviderKind or provider not in {ProviderKind.LOCAL, ProviderKind.GATEWAY} or native or token_limit_field != "max_tokens":
+                raise ValueError
+            destination = _endpoint(base_url).base_url
         checked = _checked(request)
         generation = checked.request
-        fingerprint = _fingerprint(generation, checked.tools)
+        transport = None if destination is None else {"provider": provider.value, "destination": destination}
+        fingerprint = _fingerprint(generation, checked.tools, transport=transport)
         offered = {tool.name for tool in checked.tools}
         fields = generation.model_dump(mode="python", warnings=False)
         if _contains(fields, secret) or any(_contains(tool.model_dump(mode="python", warnings=False), secret) for tool in checked.tools) or any(_contains(e.model_dump(mode="python", warnings=False), secret) for e in checked.exchanges):
@@ -326,14 +395,14 @@ def generate_openai_tool_turn(
             has_media = has_media or bool(msg.attachments)
         seen_ids: set[str] = set()
         for round_index, exchange in enumerate(checked.exchanges):
-            assistant = _state_exchange(exchange, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, model_id=generation.model_id, fingerprint=fingerprint, round_index=round_index, offered=offered, secret=secret)
+            assistant = _state_exchange(exchange, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, model_id=generation.model_id, fingerprint=fingerprint, round_index=round_index, offered=offered, secret=secret, provider=provider)
             current = {call.call_id for call in exchange.calls}
             if current & seen_ids:
                 raise ValueError
             seen_ids.update(current)
             messages.append(assistant)
             messages.extend({"role": "tool", "tool_call_id": output.call_id, "content": output.content} for output in exchange.outputs)
-        payload: dict[str, object] = {"model": generation.model_id, "messages": messages, "tools": [_openai_tool(tool) for tool in checked.tools], "tool_choice": "auto", "parallel_tool_calls": True, "stream": False, "store": False, "max_completion_tokens": generation.max_output_tokens}
+        payload: dict[str, object] = {"model": generation.model_id, "messages": messages, "tools": [_openai_tool(tool) for tool in checked.tools], "tool_choice": "auto", "parallel_tool_calls": True, "stream": False, "store": False, token_limit_field: generation.max_output_tokens}
         if generation.response_schema is not None:
             schema = generation.response_schema
             payload["response_format"] = {"type": "json_schema", "json_schema": {"name": schema.name, "strict": True, "schema": schema.json_schema}}
@@ -342,17 +411,30 @@ def generate_openai_tool_turn(
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         if not 1 <= len(body) <= (MAX_MEDIA_PROVIDER_REQUEST_BYTES if has_media else MAX_PROVIDER_REQUEST_BYTES):
             raise ValueError
-    except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
+    except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError, OutboundError):
         raise GenerationFailure("invalid_request") from None
     try:
-        response = fetch_provider_json("https://api.openai.com/v1", "/chat/completions", headers={"Authorization": f"Bearer {secret}"}, timeout_seconds=min(timeout_seconds, 60), native=True, request_body=body, **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}))
+        headers = {"Authorization": f"Bearer {secret}"} if key is not None else {}
+        response = fetch_provider_json(base_url, "/chat/completions", headers=headers, timeout_seconds=min(timeout_seconds, 60), native=native, request_body=body, **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}))
     except OutboundError as exc:
         raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
     try:
-        result = _response(response, model_id=generation.model_id, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, fingerprint=fingerprint, round_index=len(checked.exchanges), tools=checked.tools, secret=secret)
+        result = _response(response, model_id=generation.model_id, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, fingerprint=fingerprint, round_index=len(checked.exchanges), tools=checked.tools, secret=secret, provider=provider)
         prior_ids = {call.call_id for exchange in checked.exchanges for call in exchange.calls}
         if any(call.call_id in prior_ids for call in result.calls):
             raise ValueError
         return result
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
         raise GenerationFailure("invalid_response") from None
+
+
+def generate_openai_tool_turn(
+    owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int, key: SecretStr,
+    request: ToolTurnRequest, timeout_seconds: int,
+) -> ToolTurnResult:
+    """Send one OpenAI-native tool turn. Authorization remains with the caller."""
+    return _generate_tool_turn(
+        owner_id, connection_id, invocation_id, configuration_version, key, request, timeout_seconds,
+        provider=ProviderKind.OPENAI_API, base_url="https://api.openai.com/v1", native=True,
+        token_limit_field="max_completion_tokens",
+    )
