@@ -298,6 +298,9 @@ def test_0065_upgrade_adds_device_attempts_and_retained_receipts(monkeypatch):
         config = Config("alembic.ini")
         command.upgrade(config, "20261127_0065")
         schema_engine = sa.create_engine(schema_url, pool_pre_ping=True)
+        legacy_connections = sa.Table(
+            "ai_provider_connections", sa.MetaData(), autoload_with=schema_engine,
+        )
         factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
         owner_id, connection_id, attempt_id = uuid4(), uuid4(), uuid4()
         with factory() as session:
@@ -305,10 +308,11 @@ def test_0065_upgrade_adds_device_attempts_and_retained_receipts(monkeypatch):
                 id=owner_id, username=f"subscription-device-migration-{owner_id.hex}",
                 password_hash="synthetic-only",
             ))
-            session.add(AIProviderConnection(
+            session.execute(sa.insert(legacy_connections).values(
                 user_id=owner_id, id=connection_id, label="Existing ChatGPT draft",
                 provider_kind="chatgpt_plan", model_id=None, base_url=None, enabled=False,
                 timeout_seconds=60, configuration_version=1,
+                created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
             ))
             session.commit()
             session.execute(text(
@@ -388,6 +392,9 @@ def test_0064_upgrade_preserves_connections_and_refuses_loss_of_credentials(monk
         config = Config("alembic.ini")
         command.upgrade(config, "20261125_0064")
         schema_engine = sa.create_engine(schema_url, pool_pre_ping=True)
+        legacy_connections = sa.Table(
+            "ai_provider_connections", sa.MetaData(), autoload_with=schema_engine,
+        )
         factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
         owner_id, connection_id = uuid4(), uuid4()
         with factory() as session:
@@ -395,10 +402,11 @@ def test_0064_upgrade_preserves_connections_and_refuses_loss_of_credentials(monk
                 id=owner_id, username=f"subscription-migration-{owner_id.hex}",
                 password_hash="synthetic-only",
             ))
-            session.add(AIProviderConnection(
+            session.execute(sa.insert(legacy_connections).values(
                 user_id=owner_id, id=connection_id, label="Existing ChatGPT draft",
                 provider_kind="chatgpt_plan", model_id=None, base_url=None, enabled=False,
                 timeout_seconds=60, configuration_version=1,
+                created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
             ))
             session.commit()
 

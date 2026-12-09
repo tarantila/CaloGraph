@@ -136,6 +136,10 @@ class AIProviderConnection(Base):
             name="ck_ai_provider_connections_base_url",
         ),
         CheckConstraint(
+            "NOT compatible_tools_enabled OR provider_kind IN ('local', 'gateway')",
+            name="ck_ai_provider_connections_compatible_tools_provider",
+        ),
+        CheckConstraint(
             "timeout_seconds >= 5 AND timeout_seconds <= 300",
             name="ck_ai_provider_connections_timeout",
         ),
@@ -154,6 +158,9 @@ class AIProviderConnection(Base):
     model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     base_url: Mapped[str | None] = mapped_column(String(2048))
     enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    compatible_tools_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
     timeout_seconds: Mapped[int] = mapped_column(

@@ -75,6 +75,7 @@ class ProviderConnectionService:
         return ProviderConnectionView(
             id=record.id, label=record.label, provider_kind=record.provider_kind,
             model_id=record.model_id, base_url=record.base_url, enabled=record.enabled,
+            compatible_tools_enabled=record.compatible_tools_enabled,
             timeout_seconds=record.timeout_seconds, configuration_version=record.configuration_version,
             has_credential=present, created_at=_aware(record.created_at), updated_at=_aware(record.updated_at),
         )
@@ -126,6 +127,16 @@ class ProviderConnectionService:
             if record is not None and record.base_url != url and credential is not None and not key_provided:
                 raise ConnectionProblem("ai-connection-key-confirmation", 422, "Bei einer Zieländerung den Schlüssel ausdrücklich ersetzen oder entfernen.")
             has_key = payload.api_key is not None if key_provided else credential is not None
+            compatible_tools_enabled = (
+                bool(payload.compatible_tools_enabled)
+                if "compatible_tools_enabled" in payload.model_fields_set
+                else (record.compatible_tools_enabled if record is not None else False)
+            )
+            if compatible_tools_enabled and payload.provider_kind not in {"local", "gateway"}:
+                raise ConnectionProblem(
+                    "ai-compatible-tools-provider", 422,
+                    "Erweiterte Datenabfragen sind nur für lokale oder Gateway-Verbindungen verfügbar.",
+                )
             if payload.enabled and payload.model_id is None:
                 raise ConnectionProblem(
                     "ai-connection-model-required", 422,
@@ -154,6 +165,7 @@ class ProviderConnectionService:
                     user_id=self._owner.id, id=connection_id, label=payload.label,
                     provider_kind=payload.provider_kind, model_id=payload.model_id,
                     base_url=url, enabled=payload.enabled, timeout_seconds=payload.timeout_seconds,
+                    compatible_tools_enabled=compatible_tools_enabled,
                     configuration_version=1,
                 )
                 self._db.add(record)
@@ -163,9 +175,11 @@ class ProviderConnectionService:
                     record.label != payload.label or record.model_id != payload.model_id
                     or record.base_url != url or record.enabled != payload.enabled
                     or record.timeout_seconds != payload.timeout_seconds or key_changed
+                    or record.compatible_tools_enabled != compatible_tools_enabled
                 )
                 record.label, record.model_id, record.base_url = payload.label, payload.model_id, url
                 record.enabled, record.timeout_seconds = payload.enabled, payload.timeout_seconds
+                record.compatible_tools_enabled = compatible_tools_enabled
                 if changed:
                     record.configuration_version += 1
             if key_changed:

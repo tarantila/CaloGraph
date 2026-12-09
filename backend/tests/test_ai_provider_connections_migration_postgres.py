@@ -46,6 +46,50 @@ def test_ai_provider_connections_migration_constraints_and_cascade() -> None:
                 sa.inspect(connection).get_table_names()
             )
 
+        # Exercise 0068 as an upgrade over existing rows as well as through the
+        # fresh full-chain upgrade above. Historical connections stay one-shot.
+        command.downgrade(alembic_config, "20261130_0067")
+        migration_owner = uuid4()
+        local_id, gateway_id, native_id = uuid4(), uuid4(), uuid4()
+        now = datetime.now(UTC)
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO users (id, username, password_hash, language, timezone, week_starts_on, "
+                "preferred_weight_unit, raw_payload_retention_days, is_active, is_admin, created_at, updated_at) "
+                "VALUES (:id, :username, 'test-password-hash', 'de', 'Europe/Berlin', 1, 'kg', 0, true, false, :now, :now)"
+            ), {"id": migration_owner, "username": f"compatible-migration-{uuid4()}", "now": now})
+            for connection_id, provider_kind, endpoint in (
+                (local_id, "local", "http://local.example/v1"),
+                (gateway_id, "gateway", "http://gateway.example/v1"),
+                (native_id, "openai_api", None),
+            ):
+                connection.execute(text(
+                    "INSERT INTO ai_provider_connections "
+                    "(user_id, id, label, provider_kind, model_id, base_url, enabled, created_at, updated_at) "
+                    "VALUES (:user_id, :id, :label, :provider_kind, 'synthetic-model', :base_url, true, :now, :now)"
+                ), {
+                    "user_id": migration_owner, "id": connection_id, "label": provider_kind,
+                    "provider_kind": provider_kind, "base_url": endpoint, "now": now,
+                })
+        command.upgrade(alembic_config, "head")
+        with engine.connect() as connection:
+            assert connection.execute(text(
+                "SELECT compatible_tools_enabled FROM ai_provider_connections WHERE user_id=:owner ORDER BY id"
+            ), {"owner": migration_owner}).scalars().all() == [False, False, False]
+        with pytest.raises(sa.exc.DBAPIError), engine.begin() as connection:
+            connection.execute(text(
+                "UPDATE ai_provider_connections SET compatible_tools_enabled=true "
+                "WHERE user_id=:owner AND provider_kind='openai_api'"
+            ), {"owner": migration_owner})
+        with engine.begin() as connection:
+            connection.execute(text(
+                "UPDATE ai_provider_connections SET compatible_tools_enabled=true "
+                "WHERE user_id=:owner AND provider_kind='local'"
+            ), {"owner": migration_owner})
+            assert connection.scalar(text(
+                "SELECT compatible_tools_enabled FROM ai_provider_connections WHERE user_id=:owner AND id=:id"
+            ), {"owner": migration_owner, "id": local_id}) is True
+
         # Verify the additive 0044 -> 0045 change retains existing user state,
         # and that downgrade refuses a draft before touching schema or data.
         command.downgrade(alembic_config, "20261113_0044")

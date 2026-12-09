@@ -63,12 +63,19 @@ const current = computed(() => connections.value.find(item => item.id === editin
 const controlsBusy = computed(() => busy.value || subscriptionBusy.value || routingBusy.value || consentBusy.value)
 const customEndpoint = computed(() => provider.value === 'local' || provider.value === 'gateway')
 const nativeKeyRequired = computed(() => ['openai_api', 'anthropic', 'gemini'].includes(provider.value))
+const compatibleToolsEligible = computed(() => Boolean(current.value && ['local', 'gateway'].includes(current.value.provider_kind)))
 const hasKey = computed(() => keyMode.value === 'replace' ? Boolean(apiKey.value.trim()) : keyMode.value === 'keep' && Boolean(current.value?.has_credential))
 const hasAccess = computed(() => provider.value !== 'chatgpt_plan' && (!nativeKeyRequired.value || hasKey.value) && (!customEndpoint.value || Boolean(baseUrl.value.trim())))
 const privacySupported = computed(() => catalog.value?.privacy_version === CONNECTION_PRIVACY_VERSION)
 const chosenModel = computed(() => modelChoice.value === '__manual__' ? manualModel.value.trim() : modelChoice.value)
 const modelOptions = computed(() => Array.from(new Set([...models.value, ...(current.value?.model_id ? [current.value.model_id] : [])])))
 const endpointNeedsKey = computed(() => Boolean(customEndpoint.value && current.value?.has_credential && current.value.base_url !== baseUrl.value.trim() && keyMode.value === 'keep'))
+const compatibleToolsDraftBlocked = computed(() => Boolean(current.value && (
+  baseUrl.value.trim() !== (current.value.base_url ?? '')
+  || chosenModel.value !== (current.value.model_id ?? '')
+  || keyMode.value === 'remove'
+  || (keyMode.value === 'replace' && Boolean(apiKey.value.trim()))
+)))
 const availableProviders = computed(() => catalog.value?.providers.filter(item => item.availability === 'available') ?? [])
 
 function providerLabel(kind: ProviderKind): string { return t(`accountAISetup.providers.${kind}`) }
@@ -213,6 +220,33 @@ async function saveModel(afterSuccessfulCheck = false): Promise<void> {
   } catch { if (alive()) error.value = t('accountAISetup.saveFailed') }
   finally { if (alive()) busy.value = false }
 }
+async function saveCompatibleTools(enabled: boolean, toggle: HTMLInputElement): Promise<void> {
+  const item = current.value
+  if (!alive() || !item || !compatibleToolsEligible.value || compatibleToolsDraftBlocked.value || controlsBusy.value) {
+    toggle.checked = item?.compatible_tools_enabled ?? false
+    return
+  }
+  busy.value = true; error.value = ''; message.value = ''
+  const payload: ProviderConnectionPut = {
+    label: item.label,
+    provider_kind: item.provider_kind as ProviderConnectionPut['provider_kind'],
+    model_id: item.model_id,
+    base_url: item.base_url,
+    enabled: item.enabled,
+    timeout_seconds: item.timeout_seconds,
+    compatible_tools_enabled: enabled,
+  }
+  try {
+    const saved = await api<ProviderConnectionView>(`/settings/ai/connections/${item.id}`, { method: 'PUT', body: JSON.stringify(payload) })
+    if (!alive()) return
+    connections.value = connections.value.map(connection => connection.id === saved.id ? saved : connection)
+    showMessage(t('accountAISetup.compatibleToolsSaved'))
+  } catch {
+    toggle.checked = item.compatible_tools_enabled
+    if (alive()) error.value = t('accountAISetup.saveFailed')
+  }
+  finally { if (alive()) busy.value = false }
+}
 async function removeKey(): Promise<void> {
   if (!alive() || !current.value || controlsBusy.value || !current.value.has_credential) return
   busy.value = true; error.value = ''; message.value = ''
@@ -292,6 +326,13 @@ onBeforeUnmount(() => { disposed = true; apiKey.value = ''; if (feedbackTimer) c
             <div v-if="accessResult" class="access-result" role="status"><p>{{ checkLabel(accessResult.status) }}</p><p v-if="accessResult.models_truncated" class="help">{{ t('accountAISetup.truncated') }}</p></div>
             <p v-else-if="accessSaved" class="help" role="status">{{ t('accountAISetup.draftSaved') }}</p>
             <label class="field"><span>{{ t('accountAISetup.model') }}</span><select v-model="modelChoice" name="ai-model" :disabled="!hasAccess && !current?.model_id" @change="saveModel()"><option value="">{{ modelOptions.length ? t('accountAISetup.chooseModel') : t('accountAISetup.loadFirst') }}</option><option v-for="model in modelOptions" :key="model" :value="model">{{ model }}</option><option value="__manual__">{{ t('accountAISetup.otherModel') }}</option></select></label>
+            <div v-if="compatibleToolsEligible" class="compatible-tools-setting">
+              <label class="compatible-tools-row">
+                <span>{{ t('accountAISetup.compatibleTools') }}</span>
+                <input class="compatible-tools-switch" type="checkbox" role="switch" :aria-label="t('accountAISetup.compatibleTools')" :checked="current?.compatible_tools_enabled ?? false" :disabled="controlsBusy || compatibleToolsDraftBlocked" @change="saveCompatibleTools(($event.target as HTMLInputElement).checked, $event.target as HTMLInputElement)" />
+              </label>
+              <p class="help">{{ t(compatibleToolsDraftBlocked ? 'accountAISetup.compatibleToolsDraft' : 'accountAISetup.compatibleToolsHelp') }}</p>
+            </div>
             <label v-if="modelChoice === '__manual__'" class="field"><span>{{ t('accountAISetup.manualModel') }}</span><input v-model="manualModel" name="ai-manual-model" maxlength="200" required @change="saveModel()" /></label>
             <p v-if="modelChoice === '__manual__'" class="help">{{ t('accountAISetup.manualHelp') }}</p>
             <button v-if="keyMode === 'remove'" class="button secondary compact-action" type="button" :disabled="!current?.has_credential" @click="removeKey">{{ t('accountAISetup.removeKeyNow') }}</button>
@@ -328,6 +369,14 @@ onBeforeUnmount(() => { disposed = true; apiKey.value = ''; if (feedbackTimer) c
 .key-state .button-row { margin-top: .6rem; }
 .text-action { justify-self: start; color: var(--accent); font-size: .8rem; text-decoration: underline; }
 .help { color: var(--muted-strong); font-size: .8rem; line-height: 1.55; margin: 0; }
+.compatible-tools-setting { display: grid; gap: .45rem; padding: .8rem; background: var(--surface-soft); border-radius: .6rem; }
+.compatible-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 1.75rem; font-size: .86rem; }
+.compatible-tools-switch { position: relative; flex: 0 0 auto; width: 2.5rem; height: 1.4rem; margin: 0 .25rem 0 0; padding: 0; appearance: none; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); cursor: pointer; }
+.compatible-tools-switch::after { position: absolute; top: .12rem; left: .12rem; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--muted-strong); box-shadow: 0 1px 3px rgb(0 0 0 / .2); content: ''; }
+.compatible-tools-switch:checked { border-color: var(--accent); background: var(--accent); }
+.compatible-tools-switch:checked::after { transform: translateX(1.08rem); background: var(--surface); }
+.compatible-tools-switch:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 28%, transparent); outline-offset: 2px; }
+.compatible-tools-switch:disabled { cursor: not-allowed; opacity: .55; }
 .warning { color: var(--warning); }
 .access-result { border-inline-start: 3px solid var(--accent); padding-inline-start: .75rem; }
 .access-result p { margin: 0; }

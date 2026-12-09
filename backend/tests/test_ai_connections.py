@@ -73,6 +73,7 @@ def test_create_repeat_preserve_replace_clear_and_delete(db: Session, user: User
     configured = payload(api_key=KEY, enabled=True)
     first, created = service.put(identifier, configured)
     assert created and first.configuration_version == 1 and first.has_credential
+    assert first.compatible_tools_enabled is False
     credential = db.get(AIProviderCredential, (user.id, identifier))
     assert credential is not None
     original_ciphertext = credential.encrypted_api_key
@@ -97,6 +98,45 @@ def test_create_repeat_preserve_replace_clear_and_delete(db: Session, user: User
     assert db.get(AIProviderConnection, (user.id, identifier)) is None
 
 
+def test_compatible_tools_setting_defaults_preserves_resets_versions_and_isolates(
+    db: Session, user: User,
+) -> None:
+    service = ProviderConnectionService(db, owner=user)
+    identifier = uuid4()
+    initial, _ = service.put(identifier, payload(provider_kind="local", base_url="http://local.example/v1"))
+    assert initial.compatible_tools_enabled is False and initial.configuration_version == 1
+    enabled, _ = service.put(identifier, payload(
+        provider_kind="local", base_url="http://local.example/v1", compatible_tools_enabled=True,
+    ))
+    assert enabled.compatible_tools_enabled is True and enabled.configuration_version == 2
+    repeated, _ = service.put(identifier, payload(provider_kind="local", base_url="http://local.example/v1"))
+    assert repeated.compatible_tools_enabled is True and repeated.configuration_version == 2
+    reset, _ = service.put(identifier, payload(
+        provider_kind="local", base_url="http://local.example/v1", compatible_tools_enabled=None,
+    ))
+    assert reset.compatible_tools_enabled is False and reset.configuration_version == 3
+    disabled, _ = service.put(identifier, payload(
+        provider_kind="local", base_url="http://local.example/v1", compatible_tools_enabled=False,
+    ))
+    assert disabled.compatible_tools_enabled is False and disabled.configuration_version == 3
+
+    other = User(username="other-compatible-tools-owner", password_hash="synthetic-only")
+    db.add(other)
+    db.commit()
+    foreign, _ = ProviderConnectionService(db, owner=other).put(
+        identifier, payload(provider_kind="local", base_url="http://local.example/v1"),
+    )
+    assert foreign.compatible_tools_enabled is False
+
+
+def test_compatible_tools_opt_in_rejects_native_providers(db: Session, user: User) -> None:
+    with pytest.raises(ValidationError):
+        ProviderConnectionPut.model_validate({
+            "label": "Native provider", "provider_kind": "openai_api",
+            "compatible_tools_enabled": True,
+        })
+
+
 def test_disabled_model_discovery_draft_preserves_key_until_activation(db: Session, user: User) -> None:
     service = ProviderConnectionService(db, owner=user)
     identifier = uuid4()
@@ -106,6 +146,7 @@ def test_disabled_model_discovery_draft_preserves_key_until_activation(db: Sessi
     assert "model_id" not in omitted_model.model_fields_set
     draft, created = service.put(identifier, omitted_model)
     assert created and draft.model_id is None and not draft.enabled and draft.has_credential
+    assert draft.compatible_tools_enabled is False
     credential = db.get(AIProviderCredential, (user.id, identifier))
     assert credential is not None
     ciphertext = credential.encrypted_api_key

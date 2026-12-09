@@ -14,7 +14,6 @@ from alembic import command
 from app.database import engine as application_engine
 from app.models import (
     AIConnectionRetirement,
-    AIProviderConnection,
     AIProviderCredential,
     User,
 )
@@ -130,10 +129,13 @@ def test_retained_revocations_upgrade_backfill_guard_and_owner_cleanup() -> None
                 week_starts_on=1, preferred_weight_unit="kg", raw_payload_retention_days=0,
                 is_active=True, is_admin=False, created_at=now, updated_at=now,
             ))
-            connection.execute(sa.insert(AIProviderConnection).values(
+            legacy_connections = sa.Table(
+                "ai_provider_connections", sa.MetaData(), autoload_with=connection,
+            )
+            connection.execute(sa.insert(legacy_connections).values(
                 user_id=owner_id, id=connection_id, label="Synthetic", provider_kind="openai_api",
                 model_id="synthetic-model", enabled=True, configuration_version=1,
-                created_at=now, updated_at=now,
+                timeout_seconds=60, created_at=now, updated_at=now,
             ))
             connection.execute(sa.insert(AIProviderCredential).values(
                 user_id=owner_id, connection_id=connection_id, encrypted_api_key=b"synthetic-ciphertext",

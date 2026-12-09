@@ -52,6 +52,9 @@ def test_populated_0062_upgrade_routing_constraints_cascade_and_downgrade(
         config = Config("alembic.ini")
         command.upgrade(config, PREVIOUS_REVISION)
         schema_engine = sa.create_engine(schema_url, pool_pre_ping=True)
+        legacy_connections = sa.Table(
+            "ai_provider_connections", sa.MetaData(), autoload_with=schema_engine,
+        )
         factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
         owner_id, connection_id = uuid4(), uuid4()
         with factory() as db:
@@ -60,9 +63,11 @@ def test_populated_0062_upgrade_routing_constraints_cascade_and_downgrade(
                 password_hash="synthetic-only",
             ))
             db.flush()
-            db.add(AIProviderConnection(
+            db.execute(sa.insert(legacy_connections).values(
                 user_id=owner_id, id=connection_id, label="Synthetic provider",
                 provider_kind="openai_api", model_id="synthetic-model", enabled=True,
+                timeout_seconds=60, configuration_version=1,
+                created_at=sa.func.now(), updated_at=sa.func.now(),
             ))
             db.commit()
 

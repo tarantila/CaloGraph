@@ -18,7 +18,7 @@ import { useAuthStore } from '../src/stores/auth'
 const privacyVersion = 'connection-metadata-2026-11-13'
 const connection = {
   id: 'connection-1', label: 'Local AI server', provider_kind: 'local', model_id: 'model-one', base_url: 'http://synthetic-provider:8081/v1',
-  enabled: true, timeout_seconds: 30, configuration_version: 2, has_credential: true,
+  enabled: true, compatible_tools_enabled: false, timeout_seconds: 30, configuration_version: 2, has_credential: true,
   created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z',
 } satisfies ProviderConnectionView
 const catalog = {
@@ -29,9 +29,11 @@ const catalog = {
   ], privacy_version: privacyVersion,
 }
 const mountedWrappers: Array<{ unmount: () => void }> = []
+let mockConnection: ProviderConnectionView
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 
 beforeEach(() => {
+  mockConnection = { ...connection }
   apiMock.mockReset()
   clipboardWriteMock.mockReset().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWriteMock } })
@@ -44,7 +46,7 @@ beforeEach(() => {
   setLocale('en')
   apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
     if (path === '/settings/ai/providers') return catalog
-    if (path === '/settings/ai/connections' && !options) return { items: [connection], next_after: null }
+    if (path === '/settings/ai/connections' && !options) return { items: [mockConnection], next_after: null }
     if (path === '/settings/ai/preferences' && !options) return { active_connection_id: null }
     if (path.endsWith('/checks/latest')) return { id: 'check-1', configuration_version: 2, models: ['model-one', 'model-two'], status: 'available', models_truncated: false }
     if (path === '/settings/ai/routing' && !options) return { configuration_version: 1, entries: [{ connection_id: connection.id, position: 0, enabled: true, provider_kind: 'local', label: 'Local AI server', model_id: 'model-one', ready: true }], primary_connection_id: connection.id }
@@ -53,9 +55,10 @@ beforeEach(() => {
       const body = JSON.parse(String(options.body)) as { entries: Array<{ connection_id: string; enabled: boolean }> }
       return { configuration_version: 2, entries: body.entries.map((entry, position) => ({ ...entry, position, provider_kind: 'local', label: 'Local AI server', model_id: 'model-one', ready: true })), primary_connection_id: body.entries.find(entry => entry.enabled)?.connection_id ?? null }
     }
-    if (path === `/settings/ai/connections/${connection.id}` && options?.method === 'PUT') {
+    if (path === `/settings/ai/connections/${mockConnection.id}` && options?.method === 'PUT') {
       const body = JSON.parse(String(options.body)) as Record<string, unknown>
-      return { ...connection, ...body, has_credential: Object.hasOwn(body, 'api_key') ? body.api_key !== null : connection.has_credential, configuration_version: connection.configuration_version + 1 }
+      mockConnection = { ...mockConnection, ...body, has_credential: Object.hasOwn(body, 'api_key') ? body.api_key !== null : mockConnection.has_credential, configuration_version: mockConnection.configuration_version + 1 } as ProviderConnectionView
+      return mockConnection
     }
     throw new Error(`Unexpected request: ${path}`)
   })
@@ -131,6 +134,62 @@ describe('AI provider account settings', () => {
     expect(payload.model_id).toBe('model-two')
     expect(payload).not.toHaveProperty('api_key')
     expect(wrapper.find('button[type="submit"]').exists()).toBe(false)
+  })
+
+  it('autosaves compatible tool mode without a credential, reloads it, and rolls back a failed save', async () => {
+    const wrapper = await mountLoaded()
+    const toggle = wrapper.get('input[role="switch"][aria-label="Advanced data queries"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    await toggle.setValue(true)
+    await flushPromises()
+    expect((wrapper.get('input[role="switch"][aria-label="Advanced data queries"]').element as HTMLInputElement).checked).toBe(true)
+    const write = apiMock.mock.calls.find(([path, options]) => path === `/settings/ai/connections/${connection.id}` && options?.method === 'PUT')
+    expect(write).toBeTruthy()
+    const payload = JSON.parse(String(write?.[1]?.body)) as Record<string, unknown>
+    expect(payload.compatible_tools_enabled).toBe(true)
+    expect(payload).not.toHaveProperty('api_key')
+    expect(mockConnection.compatible_tools_enabled).toBe(true)
+    wrapper.unmount()
+
+    const reloaded = await mountLoaded()
+    expect((reloaded.get('input[role="switch"][aria-label="Advanced data queries"]').element as HTMLInputElement).checked).toBe(true)
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/settings/ai/providers') return catalog
+      if (path === '/settings/ai/connections' && !options) return { items: [mockConnection], next_after: null }
+      if (path === '/settings/ai/preferences' && !options) return { active_connection_id: null }
+      if (path.endsWith('/checks/latest')) return null
+      if (path === `/settings/ai/connections/${mockConnection.id}` && options?.method === 'PUT') throw new Error('synthetic save failure')
+      if (path === '/settings/ai/routing' && !options) return { configuration_version: 1, entries: [], primary_connection_id: null }
+      if (path.startsWith('/settings/ai/consents?')) return { items: [], next_after: null }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    await reloaded.get('input[role="switch"][aria-label="Advanced data queries"]').setValue(false)
+    await flushPromises()
+    expect((reloaded.get('input[role="switch"][aria-label="Advanced data queries"]').element as HTMLInputElement).checked).toBe(true)
+    expect(reloaded.text()).toContain('Change could not be saved.')
+  })
+
+  it('disables the mode control while connection drafts are being edited', async () => {
+    const wrapper = await mountLoaded()
+    await wrapper.get('input[name="ai-endpoint"]').setValue('http://draft.example/v1')
+    expect(wrapper.get('input[role="switch"][aria-label="Advanced data queries"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Save your server address, model, or key changes first.')
+    expect(apiMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+  })
+
+  it('does not save or discard an API key draft when the tool mode control is disabled', async () => {
+    const wrapper = await mountLoaded()
+    await wrapper.findAll('button').find(button => button.text() === 'Change')!.trigger('click')
+    await wrapper.get('input[name="ai-key"]').setValue('synthetic-unsaved-key')
+    expect(wrapper.get('input[role="switch"][aria-label="Advanced data queries"]').attributes('disabled')).toBeDefined()
+    expect(apiMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    expect((wrapper.get('input[name="ai-key"]').element as HTMLInputElement).value).toBe('synthetic-unsaved-key')
+  })
+
+  it('does not show the compatible mode switch for native providers', async () => {
+    const wrapper = await mountLoaded()
+    await wrapper.get('select[name="ai-provider"]').setValue('openai_api')
+    expect(wrapper.find('input[role="switch"][aria-label="Advanced data queries"]').exists()).toBe(false)
   })
 
   it('reconciles an uncertain start by reading the same attempt and shows only the safe code', async () => {

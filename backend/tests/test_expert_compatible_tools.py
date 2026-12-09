@@ -74,7 +74,7 @@ def test_compatible_runs_use_correlated_tool_turns_and_run_local_evidence(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible provider", provider_kind=provider.value,
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True, api_key=KEY if with_key else None,
+            enabled=True, compatible_tools_enabled=True, api_key=KEY if with_key else None,
         ),
     )
     ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
@@ -164,7 +164,7 @@ def test_compatible_run_does_not_downgrade_after_unsupported_tool_request(
         uuid4(), ProviderConnectionPut(
             label="Synthetic incompatible provider", provider_kind=provider.value,
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     run_id = _queue_for_connection(db, user, connection)
@@ -189,7 +189,7 @@ def test_compatible_run_does_not_downgrade_after_unsupported_tool_request(
     assert len(requests) == 1 and "tools" in requests[0] and "response_format" in requests[0]
 
 
-@pytest.mark.parametrize("change", ["add_key", "remove_key", "change_destination"])
+@pytest.mark.parametrize("change", ["add_key", "remove_key", "change_destination", "disable_tools"])
 def test_compatible_send_revalidates_exact_key_presence_and_destination(
     db: Session,
     user,
@@ -201,7 +201,7 @@ def test_compatible_send_revalidates_exact_key_presence_and_destination(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible reauthorization", provider_kind="local",
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True, api_key=KEY if has_key else None,
+            enabled=True, compatible_tools_enabled=True, api_key=KEY if has_key else None,
         ),
     )
     run_id = _queue_for_connection(db, user, connection)
@@ -240,10 +240,14 @@ def test_compatible_send_revalidates_exact_key_presence_and_destination(
                 credential = session.get(AIProviderCredential, (user.id, connection.id))
                 assert credential is not None
                 session.delete(credential)
-            else:
+            elif change == "change_destination":
                 current = session.get(AIProviderConnection, (user.id, connection.id))
                 assert current is not None
                 current.base_url = "http://changed.example/v1"
+            else:
+                current = session.get(AIProviderConnection, (user.id, connection.id))
+                assert current is not None
+                current.compatible_tools_enabled = False  # Simulate an out-of-band write without a version bump.
             session.commit()
         return result
 
@@ -251,7 +255,7 @@ def test_compatible_send_revalidates_exact_key_presence_and_destination(
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == "failed"
-    assert outcome.error_code == ("credential_unavailable" if change != "change_destination" else "authorization_changed")
+    assert outcome.error_code == ("credential_unavailable" if change in {"add_key", "remove_key"} else "authorization_changed")
     assert len(sent) == 1
     stored = db.get(ExpertRun, (user.id, run_id))
     assert stored is not None and stored.context.get("tool_reads", []) == []
@@ -267,14 +271,14 @@ def test_compatible_outbound_policy_is_rechecked_before_followup_send(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible outbound policy", provider_kind="local",
             model_id="synthetic-compatible-model", base_url=base_url,
-            enabled=True, api_key=KEY,
+            enabled=True, compatible_tools_enabled=True, api_key=KEY,
         ),
     )
     backup, _ = ProviderConnectionService(db, owner=user).put(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible backup", provider_kind="gateway",
             model_id="backup-compatible-model", base_url="http://backup.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     _grant_route_candidates(db, user, (connection, backup))
@@ -378,7 +382,7 @@ def test_compatible_wire_schema_and_local_validation_reject_4001_character_answe
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible response bound", provider_kind="gateway",
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     run_id = _queue_for_connection(db, user, connection)
@@ -427,7 +431,7 @@ def test_compatible_profile_only_run_stays_one_shot_without_tool_schema(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible profile-only", provider_kind="local",
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
@@ -461,6 +465,47 @@ def test_compatible_profile_only_run_stays_one_shot_without_tool_schema(
     assert outcome.state == "succeeded" and len(requests) == 1
 
 
+def test_compatible_mode_defaults_to_one_shot_with_enabled_data_domains(
+    db: Session,
+    user,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, _ = ProviderConnectionService(db, owner=user).put(
+        uuid4(), ProviderConnectionPut(
+            label="Synthetic compatible default mode", provider_kind="local",
+            model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
+            enabled=True,
+        ),
+    )
+    assert connection.compatible_tools_enabled is False
+    run_id = _queue_for_connection(db, user, connection)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
+    )
+    requests: list[dict[str, object]] = []
+
+    def one_shot(_base_url, _path, **kwargs):
+        payload = json.loads(kwargs["request_body"])
+        requests.append(payload)
+        assert "tools" not in payload and "response_format" not in payload
+        return {"choices": [{"message": {
+            "role": "assistant", "content": json.dumps({
+                "text": "Synthetic one-shot answer.", "findings": [],
+                "limitations": [], "follow_up": [], "conversation_title": None,
+            }), "tool_calls": None,
+        }, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(generation, "fetch_provider_json", one_shot)
+    monkeypatch.setattr(
+        api_tools, "fetch_provider_json",
+        lambda *_args, **_kwargs: pytest.fail("default mode used compatible tool transport"),
+    )
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert outcome.state == "succeeded" and len(requests) == 1
+
+
 def test_compatible_foreign_owner_continuation_is_rejected_before_tool_read(
     db: Session,
     user,
@@ -470,7 +515,7 @@ def test_compatible_foreign_owner_continuation_is_rejected_before_tool_read(
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible owner binding", provider_kind="local",
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     run_id = _queue_for_connection(db, user, connection)
@@ -526,7 +571,7 @@ def test_compatible_safe_initial_fallback_uses_each_candidate_configuration_and_
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible primary", provider_kind="local",
             model_id="primary-compatible-model", base_url=primary_url,
-            enabled=True, api_key=KEY,
+            enabled=True, compatible_tools_enabled=True, api_key=KEY,
         ),
     )
     backup, _ = ProviderConnectionService(db, owner=user).put(
@@ -547,6 +592,7 @@ def test_compatible_safe_initial_fallback_uses_each_candidate_configuration_and_
         lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
     )
     observed: list[tuple[str, str, str | None]] = []
+    one_shot_requests: list[dict[str, object]] = []
 
     def candidate_fetch(base_url, path, **kwargs):
         assert path == "/chat/completions"
@@ -555,8 +601,14 @@ def test_compatible_safe_initial_fallback_uses_each_candidate_configuration_and_
         observed.append((base_url, payload["model"], authorization))
         if base_url == primary_url:
             assert authorization == f"Bearer {KEY}"
+            assert "tools" in payload and "response_format" in payload
             raise GenerationFailure("unavailable", fallback_safe=True, status=503)
-        assert base_url == backup_url and authorization is None
+
+    def backup_one_shot(base_url, _path, **kwargs):
+        assert base_url == backup_url and kwargs["headers"] == {}
+        payload = json.loads(kwargs["request_body"])
+        one_shot_requests.append(payload)
+        assert "tools" not in payload and "response_format" not in payload
         return {"choices": [{"message": {
             "role": "assistant", "content": json.dumps({
                 "text": "Synthetic compatible fallback answer.", "findings": [],
@@ -565,17 +617,14 @@ def test_compatible_safe_initial_fallback_uses_each_candidate_configuration_and_
         }, "finish_reason": "stop"}]}
 
     monkeypatch.setattr(api_tools, "fetch_provider_json", candidate_fetch)
-    monkeypatch.setattr(
-        generation, "fetch_provider_json",
-        lambda *_args, **_kwargs: pytest.fail("unexpected one-shot generation transport"),
-    )
+    monkeypatch.setattr(generation, "fetch_provider_json", backup_one_shot)
     runs.execute_run(user.id, run_id)
     outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
     assert outcome.state == "succeeded"
     assert observed == [
         (primary_url, "primary-compatible-model", f"Bearer {KEY}"),
-        (backup_url, "backup-compatible-model", None),
     ]
+    assert len(one_shot_requests) == 1 and one_shot_requests[0]["model"] == "backup-compatible-model"
     attempts = list(db.scalars(select(ExpertRunProviderAttempt).where(
         ExpertRunProviderAttempt.user_id == user.id,
         ExpertRunProviderAttempt.run_id == run_id,
@@ -597,7 +646,7 @@ def test_compatible_changed_key_or_destination_after_reply_blocks_first_tool_rea
         uuid4(), ProviderConnectionPut(
             label="Synthetic compatible pre-read reauthorization", provider_kind="local",
             model_id="synthetic-compatible-model", base_url="http://provider.example/v1",
-            enabled=True,
+            enabled=True, compatible_tools_enabled=True,
         ),
     )
     run_id = _queue_for_connection(db, user, connection)

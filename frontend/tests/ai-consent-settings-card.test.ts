@@ -11,7 +11,7 @@ import { setLocale } from '../src/i18n'
 
 const connection = {
   id: 'connection-1', label: 'Local', provider_kind: 'local', model_id: 'synthetic-model', base_url: 'http://synthetic-provider:8081/v1',
-  enabled: true, timeout_seconds: 30, configuration_version: 2, has_credential: true,
+  enabled: true, compatible_tools_enabled: false, timeout_seconds: 30, configuration_version: 2, has_credential: true,
   created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z',
 } satisfies ProviderConnectionView
 

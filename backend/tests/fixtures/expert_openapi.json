@@ -6390,6 +6390,11 @@
           ],
           "title": "Base Url"
         },
+        "compatible_tools_enabled": {
+          "description": "Whether bounded compatible tool reads are configured for this local/gateway connection; not a capability check.",
+          "title": "Compatible Tools Enabled",
+          "type": "boolean"
+        },
         "configuration_version": {
           "minimum": 1.0,
           "title": "Configuration Version",
@@ -6449,6 +6454,7 @@
         "model_id",
         "base_url",
         "enabled",
+        "compatible_tools_enabled",
         "timeout_seconds",
         "configuration_version",
         "has_credential",

@@ -260,6 +260,7 @@ export type ProviderConnectionPut = {
   model_id?: string | null
   base_url?: string | null
   enabled?: boolean
+  compatible_tools_enabled?: boolean | null
   timeout_seconds?: number
   api_key?: string | null
 }
@@ -271,6 +272,7 @@ export type ProviderConnectionView = {
   model_id: string | null
   base_url: string | null
   enabled: boolean
+  compatible_tools_enabled: boolean
   timeout_seconds: number
   configuration_version: number
   has_credential: boolean
