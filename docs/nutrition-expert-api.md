@@ -416,8 +416,14 @@ deletion cascades to both tables. Data export excludes these integration setting
 and credentials; demo reset/removal refuses accounts with added connections.
 
 Saving or enabling configuration makes no network request and grants no consent
-to transmit nutrition or health data. Stored local/loopback URLs are configuration
-only; a future outbound adapter must enforce its destination policy before use.
+to transmit nutrition or health data. Any use of configured local/loopback
+destinations must pass the operator-controlled outbound policy. The private compatible
+Chat-Completions tool-turn transport is a backend foundation; Expert runs do not
+call it and local/gateway runs remain one-shot. Any future caller must separately
+authorize the run and tool reads. Compatibility of configured servers, models,
+function calls and optional JSON-schema output is not established by this
+transport. The wire format follows the
+[Chat Completions function-call contract](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 ChatGPT-plan access remains a distinct mandatory v1 provider and requires its
 supported authentication flow; API keys cannot configure it through this resource.
 The dedicated `PUT /api/v1/settings/ai/connections/{connection_id}/subscription/configuration`
@@ -753,9 +759,11 @@ Revision `0064` adds optional per-run route snapshots and durable one-time
 provider attempts; downgrade is refused while opt-in routing snapshots or attempts
 remain.
 
-The model receives bounded untrusted data. Eligible ChatGPT-plan, OpenAI API-key,
-and Anthropic API-key runs may request the allowlisted canonical reads for their
-enabled data domains; other provider kinds remain one-shot.
+The model receives bounded untrusted data. ChatGPT-plan, OpenAI API-key,
+Anthropic API-key, and eligible Gemini API-key runs may request the allowlisted
+canonical reads for their enabled data domains; local and gateway runs remain one-shot. The private
+compatible tool-turn transport does not establish support across OpenAI-compatible
+implementations or models.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
 The legacy `follow_up` answer field remains readable for stored history and is
