@@ -314,9 +314,12 @@ executor exist internally. The subscription, OpenAI API-key, Anthropic API-key,
 and Gemini API-key adapters each make
 one native function-call send and return either a final answer or bounded calls with
 private continuation state. A later caller must execute calls through the
-allowlisted executor and reauthorize each subsequent send separately.
-ChatGPT-plan, OpenAI API-key, Anthropic API-key, and eligible Gemini API-key chat and analysis runs advertise only tools whose data domains are
-enabled; target-only and activity-only runs use the native loop as well. Opaque provider
+allowlisted executor and reauthorize each subsequent send separately. The
+local/gateway adapter uses the compatible Chat Completions function-call format
+with private destination-bound continuation state. ChatGPT-plan, OpenAI API-key,
+Anthropic API-key, eligible Gemini API-key, and local/gateway chat and analysis
+runs advertise only tools whose data domains are enabled; target-only and
+activity-only runs use the shared loop as well. Opaque provider
 continuation stays in memory; successful authorized read snapshots are retained
 in the existing account-local run context. The service checks the original
 connection, consent, preferences, route, account and
@@ -324,11 +327,13 @@ current credentials before each provider send and tool read. The loop allows at 
 tool rounds and twelve calls, with bounded output and a 150-second overall
 deadline. Tool failures expose only static error codes. A failure after a tool
 round has advanced cannot fall back to another provider. Requests excluding
-nutrition, targets, weight, and activity retain one-shot generation; other provider
-kinds do not receive tools. API configurations must support function calls and
-strict structured output; a rejection ends the run without an automatic retry or
-downgrade. The experimental subscription transport does not establish general
-provider tool capability or live compatibility guarantees. Streaming run events remain unimplemented. Data
+nutrition, targets, weight, and activity retain one-shot generation; providers
+without an implemented tool adapter do not receive tools. Local/gateway API
+configurations must support function calls and strict structured output; a
+rejection ends the run without an automatic retry or downgrade. Configuration
+and metadata checks do not prove this support. The experimental subscription
+transport does not establish general provider tool capability or live
+compatibility guarantees. Streaming run events remain unimplemented. Data
 permissions have the separate contracts described below.
 
 Each completed subscription tool round retains a bounded private continuation tied to its
@@ -346,15 +351,16 @@ sends no tool declarations.
 
 ChatGPT-plan Nutrition Expert runs attach a private, bounded JSON Schema response
 format derived from the internal `ExpertAnswer` contract to both one-shot and
-native-tool requests. OpenAI API-key runs use the same descriptor for native-tool
-requests only. Anthropic API-key native-tool runs project this descriptor to
+native-tool requests. OpenAI API-key, local, and gateway runs use the same
+descriptor for tool requests only. Anthropic API-key native-tool runs project this descriptor to
 Anthropic's supported vocabulary, moving unsupported string and array bounds
 into descriptions while retaining local strict validation. The transport copy removes schema defaults, marks every
 object property required and closes objects; the public answer model and OpenAPI
 schema are unchanged. Gemini native requests send the unchanged strict descriptor
 through `generationConfig.responseJsonSchema`; local strict validation remains
-authoritative for schema bounds the provider may not enforce. API-key one-shot
-requests and other provider kinds do not receive this descriptor.
+authoritative for schema bounds the provider may not enforce. One-shot API-key
+requests, including local/gateway requests when no tool domain is enabled, do not
+receive this descriptor.
 Returned text still passes the normal `ExpertAnswer` and evidence validation;
 refusals, incomplete responses and malformed JSON fail closed without an
 automatic repair or resend. This remains an experimental subscription transport
@@ -417,12 +423,12 @@ and credentials; demo reset/removal refuses accounts with added connections.
 
 Saving or enabling configuration makes no network request and grants no consent
 to transmit nutrition or health data. Any use of configured local/loopback
-destinations must pass the operator-controlled outbound policy. The private compatible
-Chat-Completions tool-turn transport is a backend foundation; Expert runs do not
-call it and local/gateway runs remain one-shot. Any future caller must separately
-authorize the run and tool reads. Compatibility of configured servers, models,
-function calls and optional JSON-schema output is not established by this
-transport. The wire format follows the
+destinations must pass the operator-controlled outbound policy. Expert local and
+gateway runs use the private compatible Chat-Completions tool-turn transport
+when at least one supported data domain is enabled and current run authorization
+allows the reads. Configured servers and models must support function calls and
+strict JSON-schema output; metadata checks and this transport do not establish
+that capability. The wire format follows the
 [Chat Completions function-call contract](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 ChatGPT-plan access remains a distinct mandatory v1 provider and requires its
 supported authentication flow; API keys cannot configure it through this resource.
@@ -760,10 +766,14 @@ provider attempts; downgrade is refused while opt-in routing snapshots or attemp
 remain.
 
 The model receives bounded untrusted data. ChatGPT-plan, OpenAI API-key,
-Anthropic API-key, and eligible Gemini API-key runs may request the allowlisted
-canonical reads for their enabled data domains; local and gateway runs remain one-shot. The private
-compatible tool-turn transport does not establish support across OpenAI-compatible
-implementations or models.
+Anthropic API-key, eligible Gemini API-key, and configured local/gateway runs may
+request the allowlisted canonical reads for their enabled data domains. Local and
+gateway runs use the configured Chat Completions endpoint and model, which must
+support function calls and strict JSON-schema output for this tool flow. Stored
+configuration and successful metadata checks do not establish that capability;
+unsupported requests fail safely without a one-shot or schema downgrade. This
+transport does not establish support across OpenAI-compatible implementations or
+models.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
 The legacy `follow_up` answer field remains readable for stored history and is
