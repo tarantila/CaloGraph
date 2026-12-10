@@ -692,6 +692,15 @@ interpret the evidence correctly or make accurate claims in its prose. Human
 rubric review remains necessary for semantic quality. Live-provider evaluations
 remain separate, optional, credential-gated and synthetic-only.
 
+`tests/test_expert_native_evaluations.py` carries the same synthetic quality
+scenarios through real OpenAI API, Anthropic, eligible Gemini 3, and
+OpenAI-compatible LOCAL/GATEWAY tool transports. It verifies scripted native
+continuations, real canonical tool outputs, correlation IDs, durable tool reads,
+and cited run-local evidence after reload, including forged-evidence rejection.
+Provider responses are intercepted at the outbound JSON boundary and use fake
+credentials. These deterministic generations verify transport and evidence
+wiring only; they do not measure prose quality or live model interpretation.
+
 ## Durable conversation and run resources
 
 The authenticated frontend exposes conversations at `/nutrition-expert`. The
