@@ -995,7 +995,7 @@
         ]
       },
       "put": {
-        "description": "Store an owned, immutable binary attachment locally. X-Attachment-Filename is URI encoded. Maximum 4 MiB/file, 3 files and 8 MiB/conversation, 64 MiB/account. No provider contact. Requires CSRF. Files are not parsed or executed on the host.",
+        "description": "Store an owned, immutable binary attachment locally. X-Attachment-Filename is URI encoded. Maximum 4 MiB/file, 20 files and 8 MiB/conversation, 64 MiB/account. No provider contact. Requires CSRF. Files are not parsed or executed on the host.",
         "operationId": "expert_put_attachment",
         "parameters": [
           {

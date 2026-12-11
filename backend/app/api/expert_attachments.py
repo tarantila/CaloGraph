@@ -55,7 +55,7 @@ def upload_slot(owner_id: UUID) -> Iterator[None]:
     "/{conversation_id}/attachments/{identifier}", response_model=AttachmentView,
     operation_id="expert_put_attachment", responses={201: {"model": AttachmentView}, **{code: {**ai_router.responses[422], "description": description} for code, description in ((408, "Upload deadline exceeded."), (413, "File exceeds the upload limit."), (429, "Concurrent upload limit reached."))}},
     openapi_extra={"requestBody": {"required": True, "content": {kind: {"schema": {"type": "string", "format": "binary"}} for kind in ("application/pdf", "image/png", "image/jpeg", "image/webp")}}},
-    description="Store an owned, immutable binary attachment locally. X-Attachment-Filename is URI encoded. Maximum 4 MiB/file, 3 files and 8 MiB/conversation, 64 MiB/account. No provider contact. Requires CSRF. Files are not parsed or executed on the host.",
+    description="Store an owned, immutable binary attachment locally. X-Attachment-Filename is URI encoded. Maximum 4 MiB/file, 20 files and 8 MiB/conversation, 64 MiB/account. No provider contact. Requires CSRF. Files are not parsed or executed on the host.",
 )
 async def put_attachment(
     conversation_id: UUID, identifier: UUID, request: Request, response: Response,
