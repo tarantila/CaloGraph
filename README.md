@@ -16,6 +16,7 @@
   <a href="docs/google-health-setup.md">Google Health</a> |
   <a href="docs/withings-setup.md">Withings</a> |
   <a href="docs/yazio-sync.md">YAZIO sync</a> |
+  <a href="docs/nutrition-expert.md">Nutrition Expert</a> |
   <a href="docs/production.md">Production</a> |
   <a href="#operations-and-development">Documentation</a>
 </p>
@@ -62,6 +63,10 @@ telemetry.
   achievements, tokens and personal integrations.
 - **Portable data:** ZIP export/import and separate CSV archive export are
   available; CSV import is not currently supported.
+- **Experimental Nutrition Expert:** ask questions about your nutrition and run
+  history-wide analyses using an AI provider you configure. See the
+  [Nutrition Expert guide](docs/nutrition-expert.md) for setup, data permissions,
+  and usage details.
 - **Managed account lifecycle:** the first administrator can be created through
   the browser, then further accounts are invitation-only with password, MFA and
   passkey options.
@@ -70,8 +75,6 @@ telemetry.
 
 CaloGraph is actively evolving. Planned areas of development include:
 
-- **AI-assisted nutrition analysis:** use structured nutrition, meal and food
-  data for deeper, opt-in analysis beyond charts and daily aggregates.
 - **Richer Apple Health ingestion:** explore additional nutrition and meal-level
   data where the available Apple Health export paths provide reliable metadata.
 
@@ -234,6 +237,7 @@ Apple Health / Health Auto Export / Google Health / Withings / YAZIO
 - [Google Health setup](docs/google-health-setup.md)
 - [Withings setup](docs/withings-setup.md)
 - [YAZIO synchronization](docs/yazio-sync.md)
+- [Nutrition Expert](docs/nutrition-expert.md)
 
 Backend development uses Python 3.15 and the project lockfile; frontend
 development uses Node 26 and the package lockfile. The repository CI workflow

@@ -1,0 +1,173 @@
+# Nutrition Expert
+
+Nutrition Expert is an experimental feature for asking questions about your
+nutrition and requesting an analysis of your available history. It sends data
+to the AI provider you choose only after you grant that provider permission.
+Answers can be wrong and do not replace medical advice.
+
+## Set up a provider
+
+Sign in to your account and open **Account → AI providers** at
+`/konto/ki-anbieter`. Choose a provider and follow the form:
+
+- **ChatGPT (subscription)** uses a separate browser sign-in. Select
+  **Continue with ChatGPT**, open the verification page shown in CaloGraph, and
+  enter the displayed code. The page has a copy button for the code; CaloGraph
+  checks the sign-in status automatically. Normal setup needs no shell command,
+  local helper, or client registration. This is an experimental,
+  compatibility-sensitive integration using ChatGPT access for Codex. Provider
+  changes may require signing in again; it is not a guarantee of official
+  subscription use or compatibility with every plan.
+- **OpenAI API, Anthropic (Claude), and Google Gemini** use separate API-key
+  connections. Enter a key in the secure field and save access. A saved key is
+  encrypted on the server and is never shown again. You can replace or remove
+  it; deleting the connection also removes its saved key. ChatGPT-plan access
+  does not use an OpenAI API key.
+- **Local AI server** and **OpenAI-compatible provider** use a custom base URL;
+  an API key is optional. The server operator must approve each custom endpoint
+  before CaloGraph can contact it. See [Operator setup](#operator-setup).
+
+For API-key and custom-endpoint connections, loading a model list is a separate
+metadata request. The form asks you to acknowledge this request. It sends no
+prompt or health data. Choose a discovered model, or enter a model ID manually
+when the form offers that option. A successful model-list request confirms only
+that the provider returned metadata; it does not prove that the selected model
+can generate answers or supports every feature.
+
+For a ChatGPT-plan connection, choose a model from the list returned by the
+connected account. Model availability can change, and a missing or unusable list
+may require reopening settings later.
+
+Once access is configured, choosing a model saves it automatically; a manual
+model ID is saved when you leave its field. Save any pending API-key change
+through the access/model-list check first: changing a model does not submit a
+key you are still editing. Enable the connection in **Fallback order**. The first
+enabled, ready connection is preferred. A fallback is attempted only for
+eligible failures and only when that connection has its own current permission
+for the same use. CaloGraph does not automatically retry after an ambiguous
+send or after a tool round has advanced, and not every failure can use fallback.
+
+## Choose Nutrition Expert data
+
+Open **Account → Nutrition Expert** at `/konto/nutrition-expert`.
+The page automatically saves the categories Nutrition Expert may use:
+
+- Nutrition, including meal and food names if that separate switch is enabled.
+- Budgets and goals, weight, activity, profile, and health context.
+
+These switches configure possible use; they do not grant permission to send
+data. When a needed permission is missing or no longer matches, the dialog asks
+you to review the provider, model, data categories, and attachments. It covers
+chats and analyses together, while the stored permissions remain purpose- and
+provider-specific. Matching, current permissions are reused across new chats;
+starting a new conversation alone does not require another approval. The current
+interface uses all available history; it does not offer a date-range selector.
+Attachments are
+included only when you select them and allow them in the permission dialog.
+
+You can revoke Nutrition Expert permissions from its account settings or the
+AI providers page. Revocation prevents new transfers covered by those
+permissions. It cannot recall information already sent to a provider. Deleting a
+provider connection or disconnecting ChatGPT also removes local credentials,
+but does not delete conversations or remotely stored provider data.
+
+## Chat and analysis
+
+Open **Nutrition Expert** at `/nutrition-expert`.
+Choose **Start chat** to ask a question and continue discussing the result, or
+**Start analysis** to request an assessment based on your entire available
+history. Later analyses can include check-in windows since an earlier analysis;
+ordinary chat does not use those analysis check-ins. There is no analysis date
+range menu.
+
+The message box sends with **Enter**; use **Shift+Enter** for a newline. You can
+edit the suggested follow-up questions before sending. While a response is
+running, you can already type the next message and send it after the response
+finishes or you cancel it. File attachments remain disabled during a running
+response. A failed, interrupted, or cancelled message can be
+reused as a draft; review it and explicitly send it again. CaloGraph does not
+silently repeat that request.
+
+You may attach PDF, PNG, JPEG, or WebP files when the selected model supports
+files. Each file can be up to 4 MiB; a conversation can contain up to 20 files
+and 8 MiB total, and the account limit is 64 MiB. Attachments are sent in full,
+including possible metadata, and the data-category switches do not filter their
+contents. Earlier successfully sent documents can be included as context in a
+later conversation turn; selecting a file does not mean every model can read it
+successfully.
+
+Voice input is available only in browsers that support speech recognition and
+when microphone permission is granted; HTTPS or localhost is required. Review
+the recognized text before sending. Speech recognition is browser-managed, so
+audio does not enter the CaloGraph backend. Depending on the browser, it may be
+sent to an external speech service; CaloGraph does not store the audio.
+
+## Reading answers carefully
+
+Nutrition Expert reads CaloGraph's canonical daily nutrition data. A day uses
+one winning provider as a whole; missing values from that provider are not
+filled from a lower-priority source. Missing data remains different from an
+explicitly recorded zero. Gaps in the data do not prove that a food was not
+eaten, and the Expert should not invent missing facts. Ask it to identify gaps
+when they affect an answer.
+
+Answers are observations based on the available records, not diagnoses or
+medical advice. Profile information is context from your account; a chat does
+not silently change your profile or targets. Verify important claims against
+your source records.
+
+## Troubleshooting
+
+- **No provider or model is ready:** return to **Account → AI providers** and
+  check that a connection is enabled, credentials are available, and a model is
+  selected. Reconnect ChatGPT if it requests sign-in again.
+- **Model list loaded but answers fail:** discovery checks metadata, not
+  generation capability. For local or gateway providers, ask the operator to
+  check the endpoint and model configuration. An optional advanced data-query
+  mode also requires function calls and structured output; the settings do not
+  probe those capabilities.
+- **A permission is requested again:** permissions are tied to the provider,
+  purpose, selected data, model, and current configuration. Review the dialog
+  and grant the current request only if it matches your intent.
+- **A request failed or was interrupted:** use the message's reuse action to
+  restore it as an editable draft, then choose whether to send it again. Do not
+  assume an ambiguous request was automatically repeated or sent to a fallback.
+- **ChatGPT disconnect is pending or unclear:** check its status again before
+  starting another sign-in. Disconnecting removes local tokens but does not
+  remove the conversation or revoke data already held by the provider.
+
+For the detailed application and data-permission contracts, see the
+[Nutrition Expert API reference](nutrition-expert-api.md) and
+[security guidance](../SECURITY.md).
+
+## Operator setup
+
+The operator must explicitly allow every local or gateway base URL through
+`AI_ALLOWED_ENDPOINTS`, a comma-separated list of exact approved base URLs. For
+example:
+
+```dotenv
+AI_ALLOWED_ENDPOINTS=http://llm.example.internal:11434/v1,https://gateway.example.org/v1
+```
+
+The endpoint must be reachable from the CaloGraph backend or its container;
+`localhost` means that backend/container, not the user's browser device. Keep
+the configured URL consistent with the approved entry. The default allowlist is
+empty, so custom destinations are denied until explicitly approved. Public
+custom endpoints require HTTPS. HTTP is allowed only for an explicitly
+approved private/LAN destination; credentials and health data sent over HTTP
+are not encrypted in transit. Use HTTP only on a trusted network where that
+risk is acceptable. Do not expose an endpoint publicly just to make it
+reachable.
+
+Credential encryption uses the existing `CREDENTIAL_ENCRYPTION_KEY_FILE`
+configuration shown in [`.env.example`](../.env.example). Configure that key
+through the deployment's established secret-management procedure. Do not put
+key contents in this guide, connection labels, logs, or support requests.
+
+The **Advanced data queries** option is available for local and gateway
+connections and is off by default. It allows bounded reads from the data domains
+you separately permitted. Enable it only when the server and selected model
+support function calls and structured output. CaloGraph does not automatically
+probe those capabilities or downgrade a rejected request to one-shot mode.
+Without this option, local and gateway requests use one-shot generation.
