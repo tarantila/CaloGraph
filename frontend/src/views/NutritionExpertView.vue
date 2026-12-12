@@ -633,11 +633,6 @@ function allowDictation(): void {
   dictationAllowed = true; dictationConsent.value = false
   dictation.start(draft.value, i18n.global.locale.value)
 }
-function evidenceLabel(id: string): string {
-  const domain = id.split(':')[0]
-  const dates = id.match(/\d{4}-\d{2}-\d{2}/g)
-  return `${domain === 'attachment' ? t('expertChat.documentEvidence') : t(`expertSettings.domains.${domain}.label`, domain ?? '')}${dates ? ' · ' + dates.join(' – ') : ''}`
-}
 onMounted(async () => {
   const token = generation
   window.addEventListener('resize', resizeComposer)
@@ -671,7 +666,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             <div class="message-row user-message-row"><div class="user-message"><span class="message-author">{{ t('expertChat.you') }}</span><p>{{ turn.message }}</p><ul v-if="turn.attachments?.length" class="sent-attachments"><li v-for="file in turn.attachments" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" />{{ file.file_name }}</li></ul></div><span class="message-avatar user-avatar" aria-hidden="true"><PhUser :size="17" /></span></div>
             <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ successfulAttempt(turn)?.model_id ?? turn.model_id }}</span></span>
               <p v-if="(successfulAttempt(turn)?.position ?? 0) > 0" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${successfulAttempt(turn)?.provider_kind ?? turn.provider_kind}`) }) }}</p>
-              <template v-if="turn.answer"><p class="answer-text"><AssistantText :text="displayAssistantText(turn.answer.text)" /></p><section v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding"><h3>{{ t(`expertChat.findings.${finding.kind}`) }}</h3><p><AssistantText :text="displayAssistantText(finding.text)" /></p><details v-if="finding.evidence_ids.length"><summary>{{ t('expertChat.evidence') }}</summary><ul><li v-for="id in finding.evidence_ids" :key="id">{{ evidenceLabel(id) }}</li></ul></details></section><aside v-if="turn.answer.limitations?.length" class="answer-limitations"><h3>{{ t('expertChat.limitations') }}</h3><ul><li v-for="item in turn.answer.limitations" :key="item"><AssistantText :text="displayAssistantText(item)" /></li></ul></aside><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><p v-for="(item, index) in turn.answer.follow_up" :key="index"><AssistantText :text="displayAssistantText(item)" /></p></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
+              <template v-if="turn.answer"><AssistantText class="answer-text" :text="displayAssistantText(turn.answer.text)" :table-label="t('expertChat.table')" /><AssistantText v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding" :text="displayAssistantText(finding.text)" :table-label="t('expertChat.table')" /><AssistantText v-for="(item, index) in turn.answer.limitations ?? []" :key="`qualification-${index}`" class="expert-finding" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><AssistantText v-for="(item, index) in turn.answer.follow_up" :key="index" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
               <div v-else-if="['queued', 'running'].includes(turn.state)" class="typing-indicator" role="status">
                 <span class="sr-only">{{ t(`expertChat.states.${turn.state}`) }}</span>
                 <span class="typing-dots" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="typing-dot" /></span>
@@ -767,15 +762,11 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .user-message::after { right: -.25rem; background: var(--accent-soft); border-top: 1px solid var(--border); border-right: 1px solid var(--border); }
 .assistant-message::before { left: -.25rem; background: var(--surface-raised); border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .message-author { font-size: .75rem; font-weight: 600; }
-.user-message p, .answer-text { white-space: pre-wrap; line-height: 1.7; margin-bottom: 0; }
+.user-message p { white-space: pre-wrap; line-height: 1.7; margin-bottom: 0; }
 .assistant-message { position: relative; min-width: 0; width: fit-content; max-width: min(calc(100% - 2.5rem), 46rem); border: 1px solid var(--border); border-radius: .3rem 1.1rem 1.1rem 1.1rem; background: var(--surface-raised); padding: .8rem 1rem; }
 .assistant-message > .answer-text { margin-top: .55rem; }
-.expert-finding { margin-top: 1.1rem; }
-.expert-finding h3, .answer-limitations h3 { font-size: .8rem; color: var(--muted-strong); margin: 0; }
-.expert-finding p { line-height: 1.65; margin: .35rem 0; white-space: pre-wrap; }
-.expert-finding details, .answer-limitations { font-size: .8rem; color: var(--muted-strong); line-height: 1.6; }
-.answer-limitations { border-inline-start: 2px solid var(--border); padding-inline-start: 1rem; margin-top: 1rem; }
-.legacy-follow-up p { white-space: pre-wrap; line-height: 1.6; margin: .65rem 0 0; }
+.expert-finding { margin-top: .65rem; line-height: 1.65; }
+.legacy-follow-up { margin-top: .65rem; }
 .follow-ups { --suggestion-ink: light-dark(color-mix(in srgb, var(--chart-series-budget) 65%, var(--ink)), var(--chart-series-budget)); display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .follow-ups button { min-width: 0; max-width: 100%; color: var(--suggestion-ink); border: 1px solid var(--suggestion-ink); border-radius: .5rem; background: color-mix(in srgb, var(--chart-series-budget) 8%, var(--surface-raised)); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
 .follow-ups button:hover:not(:disabled) { background: color-mix(in srgb, var(--chart-series-budget) 15%, var(--surface-raised)); border-color: var(--suggestion-ink); }

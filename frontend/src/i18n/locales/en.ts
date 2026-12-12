@@ -267,7 +267,7 @@ const en = {
     retryDelivery: 'Check request again', retryNew: 'Start a new request', pollFailed: 'The status could not be loaded. Your existing request is preserved.',
     cancelFailed: 'The request could not be cancelled.', deleteFailed: 'The conversation could not be deleted.',
     delete: 'Delete conversation', deleteHelp: 'This conversation and its saved responses will be deleted. Your nutrition data will be preserved.',
-    evidence: 'Supporting data', limitations: 'Assessment limitations',
+    evidence: 'Supporting data', limitations: 'Assessment limitations', table: 'Answer table',
     findings: { observation: 'Observation', interpretation: 'Interpretation', guidance: 'Possible next step' },
     failures: {
       invalidRequest: 'The provider rejected the request. Check the selected model and try a simpler request.',

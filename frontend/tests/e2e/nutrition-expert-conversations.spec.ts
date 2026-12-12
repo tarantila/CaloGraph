@@ -174,7 +174,13 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   expect(runRequests).toHaveLength(0)
   await page.locator('textarea').press('Enter')
   await page.getByRole('dialog').getByRole('button', { name: 'Freigeben und starten', exact: true }).click()
-  await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.answer-text')).toContainText('Synthetische Testantwort zur Ernährung.')
+  await expect(page.locator('.assistant-table th')).toHaveText(['Bereich', 'Darstellung'])
+  await expect(page.locator('.expert-finding')).toContainText([
+    'Dieser synthetische Hinweis prüft die Darstellung eines Befunds.',
+    'Synthetischer Test ohne Ernährungsbewertung.',
+  ])
+  await expect(page.locator('.assistant-message details, .answer-limitations, .assistant-message h3')).toHaveCount(0)
   await expect(page.locator('.legacy-follow-up')).toHaveText('Was ist dein Ziel?')
   await expect(page.locator('.follow-ups button')).toHaveText(['Ich möchte mein Gewicht halten.'])
   await expect(page.locator('.conversation-header h2')).toHaveText('Ballaststoffzufuhr')
@@ -349,11 +355,11 @@ test('Nutrition Expert falls back only to a separately authorized provider', asy
     { position: 1, provider_kind: 'gateway', state: 'succeeded', winner: true },
   ])
   expect(successfulRun.provider_attempts.every(attempt => attempt.dispatched_at !== null)).toBe(true)
-  await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.answer-text')).toContainText('Synthetische Testantwort zur Ernährung.')
   await expect(page.locator('.fallback-provenance')).toHaveText('Antwort von OpenAI-kompatibler Anbieter (Ersatzanbieter)')
   expect(turnPuts).toHaveLength(2)
   await page.reload()
-  await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.answer-text')).toContainText('Synthetische Testantwort zur Ernährung.')
   await expect(page.locator('.fallback-provenance')).toHaveText('Antwort von OpenAI-kompatibler Anbieter (Ersatzanbieter)')
   expect(turnPuts).toHaveLength(2)
 

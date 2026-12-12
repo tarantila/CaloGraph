@@ -271,7 +271,7 @@ const de = {
     retryDelivery: 'Anfrage erneut prüfen', retryNew: 'Neue Anfrage starten', pollFailed: 'Der Status konnte nicht geladen werden. Die bestehende Anfrage bleibt erhalten.',
     cancelFailed: 'Die Anfrage konnte nicht abgebrochen werden.', deleteFailed: 'Das Gespräch konnte nicht gelöscht werden.',
     delete: 'Gespräch löschen', deleteHelp: 'Dieses Gespräch und seine gespeicherten Antworten werden gelöscht. Deine Ernährungsdaten bleiben erhalten.',
-    evidence: 'Datengrundlage', limitations: 'Grenzen der Einschätzung',
+    evidence: 'Datengrundlage', limitations: 'Grenzen der Einschätzung', table: 'Antworttabelle',
     findings: { observation: 'Beobachtung', interpretation: 'Einordnung', guidance: 'Möglicher nächster Schritt' },
     failures: {
       invalidRequest: 'Der Anbieter hat die Anfrage abgelehnt. Prüfe das ausgewählte Modell und versuche eine einfachere Anfrage.',

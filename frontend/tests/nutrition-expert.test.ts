@@ -388,8 +388,37 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.get('.answer-text').text()).toContain('unmatched **marker')
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.expert-finding strong').text()).toBe('Observation')
-    expect(wrapper.get('.answer-limitations strong').text()).toBe('Limitations')
+    expect(wrapper.get('.expert-finding').text()).toContain('Observation stays readable')
+    expect(wrapper.findAll('.expert-finding')[1]!.text()).toContain('Limitations stay readable')
     expect(wrapper.get('.legacy-follow-up strong').text()).toBe('Clarification')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.find('.answer-limitations').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Supporting data')
+    expect(writes()).toHaveLength(0)
+  })
+  it('renders safe readable Markdown tables and keeps malformed tables as text', async () => {
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    turns = [{
+      ...savedRun('formatted-table', { kind: 'chat', message: 'A table check', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
+      answer: {
+        text: '| Nutrient | Amount |\n| --- | ---: |\n| **Protein** | 85 g |\n| Fiber \\| notes | 20 g |\n\n3. First recorded day\n7. Another recorded day\n\n<script>alert(1)</script> [unsafe](javascript:alert(1))\n\n| malformed | row |\n| not a separator |',
+        findings: [{ kind: 'observation', text: 'A supported pattern.', evidence_ids: ['nutrition:day:2026-11-14'] }],
+      },
+    }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    const table = wrapper.get('.assistant-table')
+    expect(table.findAll('th').map(cell => cell.text())).toEqual(['Nutrient', 'Amount'])
+    expect(table.findAll('tbody td').map(cell => cell.text())).toEqual(['Protein', '85 g', 'Fiber | notes', '20 g'])
+    expect(table.get('strong').text()).toBe('Protein')
+    expect(wrapper.findAll('.answer-text ol li').map(item => item.attributes('value'))).toEqual(['3', '7'])
+    expect(wrapper.find('.assistant-text script, .assistant-text a, .assistant-text img').exists()).toBe(false)
+    expect(wrapper.get('.answer-text').text()).toContain('<script>alert(1)</script> [unsafe](javascript:alert(1))')
+    expect(wrapper.get('.answer-text').text()).toContain('| malformed | row |')
+    expect(wrapper.get('.expert-finding').text()).toContain('A supported pattern.')
+    expect(wrapper.find('h3').exists()).toBe(false)
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.get('.assistant-table-scroll').attributes('aria-label')).toBe('Answer table')
+    expect(writes()).toHaveLength(0)
   })
   it('formats assistant attachment references with known filenames or a generic label only', async () => {
     const earlierId = '11111111-1111-4111-8111-111111111111'
@@ -413,11 +442,11 @@ describe('Nutrition Expert chat', () => {
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
     expect(wrapper.findAll('.answer-text')[0]!.text()).toBe(`Earlier ${unsafeName}; unknown Uploaded attachment`)
-    expect(wrapper.findAll('.expert-finding p')[0]!.text()).toBe('Current current-report.pdf')
+    expect(wrapper.findAll('.expert-finding')[0]!.text()).toBe('Current current-report.pdf')
     expect(wrapper.findAll('.answer-text')[1]!.text()).toBe('Current current-report.pdf')
     expect(wrapper.find('.user-message p').text()).toBe(`User mentioned attachment:${earlierId}`)
     expect(wrapper.find('img').exists()).toBe(false)
-    expect(wrapper.get('.expert-finding').text()).toContain('Uploaded attachment')
+    expect(wrapper.get('.expert-finding').text()).toContain('Current current-report.pdf')
     await wrapper.get('.follow-ups button').trigger('click')
     expect(wrapper.get('textarea').element).toHaveProperty('value', 'Continue with current-report.pdf')
   })

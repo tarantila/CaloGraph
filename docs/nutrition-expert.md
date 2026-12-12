@@ -111,6 +111,12 @@ explicitly recorded zero. Gaps in the data do not prove that a food was not
 eaten, and the Expert should not invent missing facts. Ask it to identify gaps
 when they affect an answer.
 
+Answers are written as concise conversation, with a few useful findings rather
+than a domain-by-domain report. Important qualifications appear beside the
+claim they qualify. You can ask which source, dates, or coverage support an
+answer; the Expert will explain from the supplied records in plain language.
+Tables and lists in an answer are formatted for reading on narrow screens.
+
 Answers are observations based on the available records, not diagnoses or
 medical advice. Profile information is context from your account; a chat does
 not silently change your profile or targets. Verify important claims against
