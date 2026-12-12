@@ -471,8 +471,7 @@ describe('Nutrition Expert chat', () => {
   it('shows the actual provider for a successful fallback without changing the configured provider', async () => {
     conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-18T00:00:00Z', updated_at: '2026-11-18T00:00:00Z' }]
     turns = [{
-      ...savedRun('fallback-run', { kind: 'chat', message: 'Synthetic question', connection_id: 'provider-b', connection_version: 1, preferences_version: 1, consent_id: 'grant-b' }),
-      provider_kind: 'anthropic', model_id: 'synthetic-backup-model',
+      ...savedRun('fallback-run', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: connection.configuration_version, preferences_version: 1, consent_id: 'grant-a' }),
       provider_attempts: [
         { position: 0, connection_id: connection.id, provider_kind: 'local', model_id: 'synthetic-model', state: 'failed', error_code: 'rate_limited', dispatched_at: '2026-11-18T00:00:00Z', finished_at: '2026-11-18T00:00:01Z', winner: false },
         { position: 1, connection_id: 'provider-b', provider_kind: 'anthropic', model_id: 'synthetic-backup-model', state: 'succeeded', error_code: null, dispatched_at: '2026-11-18T00:00:02Z', finished_at: '2026-11-18T00:00:03Z', winner: true },
@@ -480,6 +479,9 @@ describe('Nutrition Expert chat', () => {
     }]
     const { wrapper } = await mounted('?conversation=conversation-1')
     expect(wrapper.get('.fallback-provenance').text()).toBe('Answer from Anthropic (Claude) (fallback)')
+    expect(wrapper.get('.assistant-message .message-author').text()).toContain('synthetic-backup-model')
+    expect(wrapper.get('.conversation-header').text()).toContain('synthetic-model')
+    expect(wrapper.get('.conversation-header').text()).not.toContain('synthetic-backup-model')
     expect(state.connection?.id).toBe(connection.id)
     expect(writes()).toHaveLength(0)
   })

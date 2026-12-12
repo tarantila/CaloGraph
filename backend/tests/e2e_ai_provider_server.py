@@ -16,6 +16,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") not in {
                 "Bearer synthetic-e2e-provider-key",
                 "Bearer synthetic-replacement-key",
+                "Bearer synthetic-unavailable-primary-key",
             }:
                 body = b'{"error":{"message":"synthetic authentication failure"}}'
                 self.send_response(401)
@@ -42,7 +43,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             self.send_error(405)
             return
-        if self.headers.get("Authorization") != "Bearer synthetic-e2e-provider-key":
+        authorization = self.headers.get("Authorization")
+        if authorization not in {
+            "Bearer synthetic-e2e-provider-key",
+            "Bearer synthetic-unavailable-primary-key",
+        }:
             self.send_error(401)
             return
         self.connection.settimeout(5)
@@ -60,6 +65,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, KeyError, TypeError, OSError):
             self.send_error(400)
+            return
+        if authorization == "Bearer synthetic-unavailable-primary-key":
+            body = b'{"error":{"message":"Synthetic provider unavailable."}}'
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         # Fixed synthetic output only: never reflect or log supplied context.
         if messages and messages[-1].get("content") == "synthetic-cancel":
