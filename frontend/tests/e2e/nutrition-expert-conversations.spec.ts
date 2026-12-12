@@ -68,10 +68,10 @@ async function login(page: Page): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('lang', 'de')
 }
 
-async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway'): Promise<string> {
+async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway', key = 'synthetic-e2e-provider-key'): Promise<string> {
   await page.locator('select[name="ai-provider"]').selectOption(kind)
   await page.locator('input[name="ai-endpoint"]').fill(endpoint)
-  await page.locator('input[name="ai-key"]').fill('synthetic-e2e-provider-key')
+  await page.locator('input[name="ai-key"]').fill(key)
   await page.locator('input[name="ai-test-consent"]').check()
   const response = page.waitForResponse(result => result.request().method() === 'PUT' && /\/settings\/ai\/connections\/[^/]+$/.test(new URL(result.url()).pathname))
   await page.getByRole('button', { name: 'Zugang speichern und Modelle laden', exact: true }).click()
@@ -83,6 +83,61 @@ async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway')
   await page.locator('select[name="ai-model"]').selectOption('synthetic-nutrition-model')
   expect((await modelSaved).status()).toBe(200)
   return connection.id
+}
+
+async function enableRouting(page: Page, connectionId: string): Promise<void> {
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
+  await page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`).check()
+  expect((await saved).status()).toBe(200)
+}
+
+async function grantProviderPermission(page: Page, connectionId: string): Promise<void> {
+  const row = page.locator(`.consent-row[data-connection-id="${connectionId}"]`)
+  await row.getByRole('button', { name: 'Freigabe erteilen', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Freigabe erteilen', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(row).toContainText('Datenfreigabe ist aktiv')
+}
+
+async function sendSyntheticQuestion(page: Page, message: string): Promise<string> {
+  await page.goto('/nutrition-expert')
+  await page.getByRole('button', { name: /Chat starten/ }).click()
+  await page.locator('textarea').fill(message)
+  const turn = page.waitForResponse(response => response.request().method() === 'PUT' && /\/turns\/[\da-f-]{36}$/i.test(new URL(response.url()).pathname))
+  await page.locator('textarea').press('Enter')
+  const created = await turn
+  expect([200, 201]).toContain(created.status())
+  const run = await created.json() as { id: string }
+  return run.id
+}
+
+type RunView = {
+  state: string
+  answer: unknown
+  provider_attempts: Array<{
+    position: number
+    provider_kind: string
+    state: string
+    error_code: string | null
+    dispatched_at: string | null
+    winner: boolean
+  }>
+}
+
+async function readRun(page: Page, runId: string): Promise<RunView> {
+  const response = await page.request.get(`/api/v1/expert/runs/${runId}`)
+  expect(response.status()).toBe(200)
+  return await response.json() as RunView
+}
+
+async function expectRunTerminal(page: Page, runId: string, state: 'failed' | 'succeeded'): Promise<RunView> {
+  let run: RunView = { state: '', answer: null, provider_attempts: [] }
+  await expect.poll(async () => {
+    run = await readRun(page, runId)
+    return run.state
+  }, { timeout: 15_000 }).toBe(state)
+  return run
 }
 
 test('Nutrition Expert conversations preserve permission, history and durable run state', async ({ page }) => {
@@ -246,4 +301,77 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.goto(chatUrl)
   await expect(page.getByRole('alert')).toBeVisible()
   expect(runRequests).toHaveLength(6)
+})
+
+test('Nutrition Expert falls back only to a separately authorized provider', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await login(page)
+  await page.goto('/konto/ki-anbieter')
+
+  const primaryId = await configureSyntheticProvider(page, 'local', 'synthetic-unavailable-primary-key')
+  const backupId = await configureSyntheticProvider(page, 'gateway')
+  await enableRouting(page, primaryId)
+  await enableRouting(page, backupId)
+
+  const primaryRoute = page.locator('.routing-row').filter({ has: page.locator(`input[data-connection-id="${primaryId}"]`) })
+  if ((await primaryRoute.locator('.routing-position').innerText()).trim() !== '1.') {
+    const reordered = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
+    await primaryRoute.getByRole('button', { name: 'Lokaler KI-Server nach oben', exact: true }).click()
+    expect((await reordered).status()).toBe(200)
+  }
+  await expect(primaryRoute).toContainText('Bevorzugter Anbieter')
+
+  await grantProviderPermission(page, primaryId)
+
+  const turnPuts: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'PUT' && /\/turns\/[\da-f-]{36}$/i.test(new URL(request.url()).pathname)) turnPuts.push(request.url())
+  })
+
+  const deniedBackupRunId = await sendSyntheticQuestion(page, 'Eine synthetische Frage vor der Backup-Freigabe')
+  const deniedBackupRun = await expectRunTerminal(page, deniedBackupRunId, 'failed')
+  expect(deniedBackupRun.answer).toBeNull()
+  expect(deniedBackupRun.provider_attempts).toMatchObject([
+    { position: 0, provider_kind: 'local', state: 'failed', error_code: 'unavailable', winner: false },
+    { position: 1, provider_kind: 'gateway', state: 'skipped', error_code: 'consent_missing', dispatched_at: null, winner: false },
+  ])
+  expect(deniedBackupRun.provider_attempts[0]!.dispatched_at).not.toBeNull()
+  await expect(page.locator('.answer-text')).toHaveCount(0)
+  expect(turnPuts).toHaveLength(1)
+
+  await page.goto('/konto/ki-anbieter')
+  await grantProviderPermission(page, backupId)
+  const successfulRunId = await sendSyntheticQuestion(page, 'Eine synthetische Frage mit autorisiertem Ersatzanbieter')
+  const successfulRun = await expectRunTerminal(page, successfulRunId, 'succeeded')
+  expect(successfulRun.answer).not.toBeNull()
+  expect(successfulRun.provider_attempts).toMatchObject([
+    { position: 0, provider_kind: 'local', state: 'failed', error_code: 'unavailable', winner: false },
+    { position: 1, provider_kind: 'gateway', state: 'succeeded', winner: true },
+  ])
+  expect(successfulRun.provider_attempts.every(attempt => attempt.dispatched_at !== null)).toBe(true)
+  await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.fallback-provenance')).toHaveText('Antwort von OpenAI-kompatibler Anbieter (Ersatzanbieter)')
+  expect(turnPuts).toHaveLength(2)
+  await page.reload()
+  await expect(page.locator('.answer-text')).toHaveText(['Synthetische Testantwort zur Ernährung.'])
+  await expect(page.locator('.fallback-provenance')).toHaveText('Antwort von OpenAI-kompatibler Anbieter (Ersatzanbieter)')
+  expect(turnPuts).toHaveLength(2)
+
+  await page.goto('/konto/ki-anbieter')
+  const backupConsentRow = page.locator(`.consent-row[data-connection-id="${backupId}"]`)
+  await backupConsentRow.getByRole('button', { name: 'Freigaben widerrufen', exact: true }).click()
+  await expect(page.locator('.consent-settings p[role="status"]').filter({ hasText: 'Freigaben widerrufen. Neue Anfragen benötigen deine Zustimmung.' })).toBeVisible()
+  await expect(backupConsentRow).toContainText('Noch keine Datenfreigabe.')
+
+  const revokedBackupRunId = await sendSyntheticQuestion(page, 'Eine synthetische Frage nach dem Widerruf')
+  const revokedBackupRun = await expectRunTerminal(page, revokedBackupRunId, 'failed')
+  expect(revokedBackupRun.answer).toBeNull()
+  expect(revokedBackupRun.provider_attempts).toMatchObject([
+    { position: 0, provider_kind: 'local', state: 'failed', error_code: 'unavailable', winner: false },
+    { position: 1, provider_kind: 'gateway', state: 'skipped', error_code: 'consent_missing', dispatched_at: null, winner: false },
+  ])
+  expect(revokedBackupRun.provider_attempts[0]!.dispatched_at).not.toBeNull()
+  await expect(page.locator('.answer-text')).toHaveCount(0)
+  expect(turnPuts).toHaveLength(3)
+  expect(new Set(turnPuts).size).toBe(3)
 })
