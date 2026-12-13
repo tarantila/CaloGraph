@@ -188,6 +188,15 @@ test('scripted dictation stops for review or sends the final recognized words on
   await expect(page.locator('textarea')).toHaveValue('Synthetischer Entwurf zum Prüfen')
   expect(turnMessages).toHaveLength(0)
 
+  await page.reload()
+  await page.getByRole('button', { name: 'Nachricht diktieren', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Aufnahme stoppen', exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Aufnahme stoppen', exact: true }).click()
+  await finish('Erneut diktierter synthetischer Entwurf')
+  await expect(page.locator('textarea')).toHaveValue('Erneut diktierter synthetischer Entwurf')
+  expect(turnMessages).toHaveLength(0)
+
   await page.locator('textarea').fill('')
   await page.getByRole('button', { name: 'Nachricht diktieren', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Senden', exact: true })).toBeEnabled()

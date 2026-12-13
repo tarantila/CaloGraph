@@ -41,6 +41,25 @@ let composerResizeObserver: ResizeObserver | null = null
 const uploading = ref(false)
 const dictationConsent = ref(false)
 let dictationAllowed = false
+const dictationNoticeStorageKey = (userId: string) => `calograph.nutrition-expert.dictation-notice.v1.${encodeURIComponent(userId)}`
+function hasAcknowledgedDictationNotice(): boolean {
+  const userId = ownerIdentity.userId
+  if (!userId || typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(dictationNoticeStorageKey(userId)) === 'acknowledged'
+  } catch {
+    return false
+  }
+}
+function acknowledgeDictationNotice(): void {
+  const userId = ownerIdentity.userId
+  if (!userId || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(dictationNoticeStorageKey(userId), 'acknowledged')
+  } catch {
+    // Keep dictation available for this view when browser storage is unavailable.
+  }
+}
 const reusedAttachmentIds = new Set<string>()
 const pendingUpload = ref<{ file: File; id: string; conversationId: string } | null>(null)
 const dictation = useDictation(text => { if (sessionCurrent()) draft.value = text })
@@ -653,12 +672,14 @@ function toggleDictation(): void {
   if (dictation.recording.value) { void dictation.finish(); return }
   if (!sessionCurrent()) return
   if (busy.value || uploading.value || active.value) return
-  if (!dictationAllowed) { dictationConsent.value = true; return }
+  if (!dictationAllowed && !hasAcknowledgedDictationNotice()) { dictationConsent.value = true; return }
   dictation.start(draft.value, i18n.global.locale.value)
 }
 function allowDictation(): void {
   if (!sessionCurrent()) return
-  dictationAllowed = true; dictationConsent.value = false
+  dictationAllowed = true
+  acknowledgeDictationNotice()
+  dictationConsent.value = false
   dictation.start(draft.value, i18n.global.locale.value)
 }
 onMounted(async () => {

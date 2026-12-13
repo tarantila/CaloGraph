@@ -41,7 +41,7 @@ function dispatchTransfer(target: Element, type: string, options: { files?: File
   target.dispatchEvent(event)
   return event
 }
-async function mounted(query = '') {
+async function mounted(query = '', userId = 'synthetic-owner') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/nutrition-expert', name: 'nutrition-expert', component: { template: '<div />' } },
     { path: '/settings/providers', name: 'account-ai-providers', component: { template: '<div />' } },
@@ -49,8 +49,8 @@ async function mounted(query = '') {
   ] })
   await router.push('/nutrition-expert' + query)
   setActivePinia(createPinia())
-  useAuthStore().user = { id: 'synthetic-owner', username: 'synthetic-owner', language: 'en', timezone: 'Europe/Berlin', week_starts_on: 0, raw_payload_retention_days: 30, is_admin: false, is_active: true, deactivated_at: null }
-  setAuthenticatedIdentity('synthetic-owner')
+  useAuthStore().user = { id: userId, username: userId, language: 'en', timezone: 'Europe/Berlin', week_starts_on: 0, raw_payload_retention_days: 30, is_admin: false, is_active: true, deactivated_at: null }
+  setAuthenticatedIdentity(userId)
   const wrapper = mount(NutritionExpertView, { global: { plugins: [router] } })
   wrappers.push(wrapper)
   await flushPromises()
@@ -61,6 +61,8 @@ function savedRun(id: string, payload: RunPut): RunView {
   return { ...payload, id, conversation_id: conversations[0]!.id, state: 'succeeded', error_code: null, provider_kind: 'local', model_id: 'synthetic-model', created_at: '2026-11-14T01:00:00Z', dispatched_at: '2026-11-14T01:00:00Z', finished_at: '2026-11-14T01:00:01Z', coverage_start: '2020-01-01', coverage_end: '2026-11-14', answer: { text: 'Synthetic response <script>unsafe</script>', findings: [{ kind: 'observation', text: 'Grounded finding', evidence_ids: ['nutrition:day:2026-11-14'] }] } }
 }
 beforeEach(() => {
+  window.localStorage.removeItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')
+  window.localStorage.removeItem('calograph.nutrition-expert.dictation-notice.v1.other-owner')
   setLocale('en'); wrappers = []; conversations = []; turns = []; activeRun = null; delivered = []; grants = {}; attachments = []; pagedHistory = false; releaseConversationList = null; conversationListRequestCount = 0; nextUploadFailure = undefined; lostResponse = false
   state = { connection, generation_available: true, consent: null, preferences: { data_domains: ['nutrition', 'targets', 'weight', 'activity', 'profile', 'health_context'], include_meal_names: true, configuration_version: 1 } }
   nextUploadFailure = undefined
@@ -1247,6 +1249,7 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.get('[role="dialog"]').text()).toContain('external speech service')
     await button(wrapper, 'Allow microphone and dictate').trigger('click')
     expect(start).toHaveBeenCalledOnce()
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBe('acknowledged')
     instances[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'How is my fiber intake?' } } } })
     await flushPromises()
     expect(wrapper.get('textarea').element).toHaveProperty('value', 'How is my fiber intake?')
@@ -1260,6 +1263,71 @@ describe('Nutrition Expert chat', () => {
     instances[0]!.onend!()
     await flushPromises()
     expect(delivered).toHaveLength(0)
+  })
+
+  it('remembers the disclosure after remount for the same account and keeps it separate by account', async () => {
+    const starts: number[] = []
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = vi.fn(() => starts.push(1)); stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const first = await mounted()
+    await first.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await first.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(first.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    await button(first.wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(starts).toHaveLength(1)
+    first.wrapper.unmount()
+
+    const sameAccount = await mounted()
+    await sameAccount.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await sameAccount.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(sameAccount.wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(starts).toHaveLength(2)
+    sameAccount.wrapper.unmount()
+
+    const otherAccount = await mounted('', 'other-owner')
+    await otherAccount.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await otherAccount.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(otherAccount.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    expect(starts).toHaveLength(2)
+  })
+
+  it('does not remember a canceled disclosure or persist a stale confirmation', async () => {
+    const start = vi.fn()
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = start; stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const canceled = await mounted()
+    await canceled.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await canceled.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(canceled.wrapper, 'Cancel').trigger('click')
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBeNull()
+    await canceled.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(canceled.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    canceled.wrapper.unmount()
+
+    const stale = await mounted()
+    await stale.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await stale.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    const auth = useAuthStore()
+    setAuthenticatedIdentity('other-owner'); auth.user = { ...auth.user!, id: 'other-owner' }
+    await button(stale.wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBeNull()
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.other-owner')).toBeNull()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('continues dictation when browser storage is unavailable', async () => {
+    const start = vi.fn()
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = start; stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    const { wrapper } = await mounted()
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(start).toHaveBeenCalledOnce()
+    expect(wrapper.find('button.composer-stop').exists()).toBe(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
   it('waits for the final recognized words after Send and submits exactly once', async () => {

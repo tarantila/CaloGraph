@@ -103,6 +103,9 @@ finish recognition and send the completed draft. Speech recognition is
 browser-managed, so audio does not enter the CaloGraph backend. Depending on
 the browser, it may be sent to an external speech service; CaloGraph does not
 store the audio.
+The disclosure is acknowledged once per account in this browser. You can start
+dictation directly on later visits; browser microphone permission remains under
+the browser's control.
 
 ## Reading answers carefully
 
