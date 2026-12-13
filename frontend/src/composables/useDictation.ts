@@ -10,6 +10,36 @@ interface Recognition {
   start(): void; abort(): void
 }
 type RecognitionConstructor = new () => Recognition
+type DictationFailure = 'unsupported' | 'policy' | 'permission' | 'device' | 'service' | 'network' | 'noSpeech' | 'unavailable'
+
+interface FeaturePolicy {
+  allowsFeature(feature: string): boolean
+}
+
+function recognitionFailure(code: string): DictationFailure {
+  switch (code) {
+    case 'not-allowed': case 'NotAllowedError': case 'SecurityError': return 'permission'
+    case 'audio-capture': case 'NotFoundError': case 'NotReadableError': return 'device'
+    case 'service-not-allowed': return 'service'
+    case 'network': case 'NetworkError': return 'network'
+    case 'no-speech': return 'noSpeech'
+    default: return 'unavailable'
+  }
+}
+
+function thrownFailure(error: unknown): DictationFailure {
+  return error instanceof DOMException ? recognitionFailure(error.name) : 'unavailable'
+}
+
+function microphonePolicyAllows(): boolean {
+  const documentWithPolicy = document as Document & {
+    permissionsPolicy?: FeaturePolicy
+    featurePolicy?: FeaturePolicy
+  }
+  const policy = documentWithPolicy.permissionsPolicy ?? documentWithPolicy.featurePolicy
+  return !policy || policy.allowsFeature('microphone')
+}
+
 function constructor(): RecognitionConstructor | undefined {
   const surface = window as Window & { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor }
   return surface.SpeechRecognition ?? surface.webkitSpeechRecognition
@@ -18,7 +48,7 @@ function constructor(): RecognitionConstructor | undefined {
 /** Browser-managed speech recognition; audio never enters CaloGraph's backend. */
 export function useDictation(update: (text: string) => void) {
   const recording = ref(false)
-  const failure = ref('')
+  const failure = ref<DictationFailure | ''>('')
   const available = computed(() => window.isSecureContext && Boolean(constructor()))
   let recognition: Recognition | null = null
   let epoch = 0
@@ -35,8 +65,11 @@ export function useDictation(update: (text: string) => void) {
     stop(); failure.value = ''
     const Factory = constructor()
     if (!available.value || !Factory) { failure.value = 'unsupported'; return }
+    if (!microphonePolicyAllows()) { failure.value = 'policy'; return }
     const token = epoch
-    const instance = new Factory()
+    let instance: Recognition
+    try { instance = new Factory() }
+    catch (error) { failure.value = thrownFailure(error); return }
     recognition = instance
     instance.lang = language === 'de' ? 'de-DE' : 'en-US'
     instance.continuous = true; instance.interimResults = true
@@ -48,12 +81,12 @@ export function useDictation(update: (text: string) => void) {
     }
     instance.onerror = event => {
       if (token !== epoch) return
-      failure.value = ['not-allowed', 'service-not-allowed', 'audio-capture'].includes(event.error) ? 'permission' : 'unavailable'
+      failure.value = recognitionFailure(event.error)
       stop()
     }
     instance.onend = () => { if (token === epoch) stop() }
     try { instance.start(); recording.value = true }
-    catch { failure.value = 'unavailable'; stop() }
+    catch (error) { failure.value = thrownFailure(error); stop() }
   }
   onBeforeUnmount(stop)
   return { recording, available, failure, start, stop }

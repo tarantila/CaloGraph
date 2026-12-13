@@ -5,7 +5,6 @@ const baselineHeaders = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
-  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
   'cross-origin-resource-policy': 'same-origin',
   'x-permitted-cross-domain-policies': 'none',
 }
@@ -16,6 +15,7 @@ test('serves consistent security headers for documents and static assets', async
 
   expect(documentResponse.ok()).toBe(true)
   expect(documentHeaders).toMatchObject(baselineHeaders)
+  expect(documentHeaders['permissions-policy']).toBe('camera=(), microphone=(self), geolocation=()')
   expect(documentHeaders['cache-control']).toBe('private, no-store')
   expect(documentHeaders['content-security-policy']).toContain("frame-ancestors 'none'")
   expect(documentHeaders['cross-origin-opener-policy']).toBeUndefined()
@@ -26,6 +26,12 @@ test('serves consistent security headers for documents and static assets', async
   })
   expect(trustedLocalResponse.headers()['cross-origin-opener-policy']).toBe('same-origin')
 
+  for (const path of ['/login', '/nutrition-expert']) {
+    const response = await request.get(path)
+    expect(response.ok()).toBe(true)
+    expect(response.headers()['permissions-policy']).toBe('camera=(), microphone=(self), geolocation=()')
+  }
+
   const document = await documentResponse.text()
   const moduleScript = document.match(/<script\b[^>]*\btype="module"[^>]*>/u)?.[0]
   const scriptPath = moduleScript?.match(/\bsrc="([^"]+)"/u)?.[1]
@@ -35,6 +41,7 @@ test('serves consistent security headers for documents and static assets', async
 
   expect(assetResponse.ok()).toBe(true)
   expect(assetHeaders).toMatchObject(baselineHeaders)
+  expect(assetHeaders['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()')
   expect(assetHeaders['cache-control']).toBe('public, max-age=604800, immutable')
 
   const apiResponse = await request.get('/api/v1/auth/me', {
@@ -47,8 +54,30 @@ test('serves consistent security headers for documents and static assets', async
 
   expect(apiResponse.status()).toBe(401)
   expect(apiHeaders).toMatchObject(baselineHeaders)
+  expect(apiHeaders['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()')
   expect(apiHeaders['cache-control']).toBe('private, no-store')
   expect(apiHeaders['x-request-id']).toMatch(/^[a-f0-9]{32}$/)
+})
+
+test('allows same-origin microphone use only on SPA documents', async ({ page }) => {
+  await page.context().clearPermissions()
+  await page.goto('/nutrition-expert')
+  const policy = await page.evaluate(async () => {
+    const documentWithPolicy = document as Document & {
+      permissionsPolicy?: { allowsFeature(feature: string): boolean }
+      featurePolicy?: { allowsFeature(feature: string): boolean }
+    }
+    const policy = documentWithPolicy.permissionsPolicy ?? documentWithPolicy.featurePolicy
+    return {
+      microphone: policy?.allowsFeature('microphone') ?? false,
+      camera: policy?.allowsFeature('camera') ?? true,
+      geolocation: policy?.allowsFeature('geolocation') ?? true,
+      microphonePermission: await navigator.permissions.query({ name: 'microphone' as PermissionName }).then(result => result.state),
+    }
+  })
+
+  expect(policy).toMatchObject({ microphone: true, camera: false, geolocation: false })
+  expect(policy.microphonePermission).not.toBe('granted')
 })
 
 test('does not mark the synchronous theme bootstrap as immutable', async ({ request }) => {
@@ -57,7 +86,16 @@ test('does not mark the synchronous theme bootstrap as immutable', async ({ requ
 
   expect(response.ok()).toBe(true)
   expect(headers).toMatchObject(baselineHeaders)
+  expect(headers['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()')
   expect(headers['cache-control']).toBe('private, no-store')
+
+  const missingAssetResponse = await request.get('/missing-security-header-probe.js')
+  expect(missingAssetResponse.status()).toBe(404)
+  expect(missingAssetResponse.headers()['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()')
+
+  const healthResponse = await request.get('/health')
+  expect(healthResponse.ok()).toBe(true)
+  expect(healthResponse.headers()['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()')
 })
 
 test('ignores forwarded HTTPS from an untrusted peer', async ({ request }) => {
@@ -67,6 +105,7 @@ test('ignores forwarded HTTPS from an untrusted peer', async ({ request }) => {
 
   expect(response.headers()['strict-transport-security']).toBeUndefined()
   expect(response.headers()['cross-origin-opener-policy']).toBeUndefined()
+  expect(response.headers()['permissions-policy']).toBe('camera=(), microphone=(self), geolocation=()')
 })
 
 test('rejects a second concurrent Apple Health upload from the same client', async ({ request }, testInfo) => {
