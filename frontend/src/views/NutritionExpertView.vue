@@ -832,7 +832,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .composer-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-icon :deep(svg) { display: block; flex: none; }
 .composer-icon.recording { color: var(--accent); background: var(--accent-soft); }
-.composer-stop { min-height: var(--control-height); padding-inline: .75rem; border-color: color-mix(in srgb, var(--danger), transparent 40%); background: color-mix(in srgb, var(--danger), transparent 90%); color: var(--danger); white-space: nowrap; }
+.composer-stop { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; height: var(--control-height); min-height: var(--control-height); padding: 0 .5rem; border-color: color-mix(in srgb, var(--danger), transparent 40%); background: color-mix(in srgb, var(--danger), transparent 90%); color: var(--danger); white-space: nowrap; }
 .composer-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--danger), transparent 82%); color: var(--danger); }
 .composer-icon:disabled { background: var(--surface-soft); color: var(--muted-strong); cursor: not-allowed; }
 .composer-status { grid-area: status; margin: 0; color: var(--muted-strong); font-size: .8rem; }
