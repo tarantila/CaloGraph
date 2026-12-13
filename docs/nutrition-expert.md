@@ -97,10 +97,12 @@ later conversation turn; selecting a file does not mean every model can read it
 successfully.
 
 Voice input is available only in browsers that support speech recognition and
-when microphone permission is granted; HTTPS or localhost is required. Review
-the recognized text before sending. Speech recognition is browser-managed, so
-audio does not enter the CaloGraph backend. Depending on the browser, it may be
-sent to an external speech service; CaloGraph does not store the audio.
+when microphone permission is granted; HTTPS or localhost is required. Stop the
+recording to review the recognized text, or choose **Send** while recording to
+finish recognition and send the completed draft. Speech recognition is
+browser-managed, so audio does not enter the CaloGraph backend. Depending on
+the browser, it may be sent to an external speech service; CaloGraph does not
+store the audio.
 
 ## Reading answers carefully
 

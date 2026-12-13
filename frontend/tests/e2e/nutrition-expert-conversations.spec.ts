@@ -140,6 +140,71 @@ async function expectRunTerminal(page: Page, runId: string, state: 'failed' | 's
   return run
 }
 
+test('scripted dictation stops for review or sends the final recognized words once', async ({ page }) => {
+  // Scripted recognition exercises the UI without using audio or a speech service.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+    const control: { result(text: string): void; end(): void } = { result: () => {}, end: () => {} }
+    class ScriptedRecognition {
+      lang = ''; continuous = false; interimResults = false
+      onresult: ((event: { resultIndex: number; results: Array<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null = null
+      onend: (() => void) | null = null
+      onerror: ((event: { error: string }) => void) | null = null
+      constructor() {
+        control.result = text => this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: text } }] })
+        control.end = () => this.onend?.()
+      }
+      start() {}
+      stop() {}
+      abort() {}
+    }
+    Object.assign(window, { SpeechRecognition: ScriptedRecognition, scriptedDictation: control })
+  })
+  const finish = async (text: string): Promise<void> => {
+    await page.evaluate(value => {
+      const control = (window as unknown as Window & { scriptedDictation: { result(text: string): void; end(): void } }).scriptedDictation
+      control.result(value)
+      control.end()
+    }, text)
+  }
+  await login(page)
+  await page.goto('/konto/ki-anbieter')
+  const connectionId = await configureSyntheticProvider(page, 'local')
+  await enableRouting(page, connectionId)
+  await grantProviderPermission(page, connectionId)
+  await page.goto('/nutrition-expert')
+  await page.getByRole('button', { name: /Chat starten/ }).click()
+  const turnMessages: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'PUT' && /\/turns\/[\da-f-]{36}$/i.test(new URL(request.url()).pathname)) {
+      turnMessages.push((request.postDataJSON() as { message: string }).message)
+    }
+  })
+  await page.getByRole('button', { name: 'Nachricht diktieren', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Mikrofon freigeben und diktieren', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Aufnahme stoppen', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Aufnahme stoppen', exact: true }).click()
+  await finish('Synthetischer Entwurf zum Prüfen')
+  await expect(page.locator('textarea')).toHaveValue('Synthetischer Entwurf zum Prüfen')
+  expect(turnMessages).toHaveLength(0)
+
+  await page.locator('textarea').fill('')
+  await page.getByRole('button', { name: 'Nachricht diktieren', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Senden', exact: true })).toBeEnabled()
+  const createdTurn = page.waitForResponse(response => response.request().method() === 'PUT' && /\/turns\/[\da-f-]{36}$/i.test(new URL(response.url()).pathname))
+  await page.getByRole('button', { name: 'Senden', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Aufnahme stoppen', exact: true })).toBeDisabled()
+  await page.locator('form.chat-composer').dispatchEvent('submit')
+  expect(turnMessages).toHaveLength(0)
+  await finish('Synthetischer Diktiertest mit letzten Wörtern')
+  const response = await createdTurn
+  expect([200, 201]).toContain(response.status())
+  const run = await response.json() as { id: string }
+  await expectRunTerminal(page, run.id, 'succeeded')
+  expect(turnMessages).toEqual(['Synthetischer Diktiertest mit letzten Wörtern'])
+  await expect(page.locator('.answer-text')).toContainText('Synthetische Testantwort zur Ernährung.')
+})
+
 test('Nutrition Expert conversations preserve permission, history and durable run state', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await login(page)

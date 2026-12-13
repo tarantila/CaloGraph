@@ -13,6 +13,7 @@ class FakeRecognition {
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
   start = vi.fn()
+  stop = vi.fn()
   abort = vi.fn()
   constructor() { FakeRecognition.instances.push(this) }
 }
@@ -71,6 +72,83 @@ describe('useDictation', () => {
     lateResult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'late text' } }] })
     expect(update).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('finishes gracefully, accepts a final result before end, and shares concurrent finish requests', async () => {
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const { wrapper, update } = makeHarness()
+    wrapper.vm.start('', 'en')
+    const recognition = FakeRecognition.instances[0]!
+    const first = wrapper.vm.finish()
+    expect(wrapper.vm.finishing).toBe(true)
+    expect(recognition.stop).toHaveBeenCalledOnce()
+    expect(recognition.abort).not.toHaveBeenCalled()
+    expect(wrapper.vm.finish()).toBe(first)
+    recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'last words' } }] })
+    recognition.onend?.()
+    await expect(first).resolves.toBe(true)
+    expect(update).toHaveBeenCalledWith('last words')
+    expect(wrapper.vm.recording).toBe(false)
+    expect(wrapper.vm.finishing).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['end', 'error'] as const)('settles finish even when stop reports %s synchronously', async mode => {
+    vi.stubGlobal('isSecureContext', true)
+    class ImmediateStop extends FakeRecognition {
+      stop = vi.fn(() => {
+        if (mode === 'error') throw new Error('synthetic private detail')
+        this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'final words' } }] })
+        this.onend?.()
+      })
+    }
+    vi.stubGlobal('SpeechRecognition', ImmediateStop)
+    const { wrapper, update } = makeHarness()
+    wrapper.vm.start('', 'en')
+    const completion = wrapper.vm.finish()
+    expect(completion).toBeInstanceOf(Promise)
+    await expect(completion).resolves.toBe(mode === 'end')
+    expect(wrapper.vm.recording).toBe(false)
+    expect(wrapper.vm.finishing).toBe(false)
+    if (mode === 'end') expect(update).toHaveBeenCalledWith('final words')
+    else expect(wrapper.vm.failure).toBe('unavailable')
+    wrapper.unmount()
+  })
+
+  it('resolves finish as false on recognition error, timeout, abort, and unmount', async () => {
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const errorHarness = makeHarness()
+    errorHarness.wrapper.vm.start('', 'en')
+    const errorRecognition = FakeRecognition.instances[0]!
+    const errored = errorHarness.wrapper.vm.finish()
+    errorRecognition.onerror?.({ error: 'network' })
+    await expect(errored).resolves.toBe(false)
+    errorHarness.wrapper.unmount()
+
+    vi.useFakeTimers()
+    const timeoutHarness = makeHarness()
+    timeoutHarness.wrapper.vm.start('', 'en')
+    const timedOut = timeoutHarness.wrapper.vm.finish()
+    await vi.advanceTimersByTimeAsync(3000)
+    await expect(timedOut).resolves.toBe(false)
+    expect(timeoutHarness.wrapper.vm.failure).toBe('finishTimeout')
+    timeoutHarness.wrapper.unmount()
+    vi.useRealTimers()
+
+    const abortedHarness = makeHarness()
+    abortedHarness.wrapper.vm.start('', 'en')
+    const aborted = abortedHarness.wrapper.vm.finish()
+    abortedHarness.wrapper.vm.stop()
+    await expect(aborted).resolves.toBe(false)
+    abortedHarness.wrapper.unmount()
+
+    const unmountedHarness = makeHarness()
+    unmountedHarness.wrapper.vm.start('', 'en')
+    const unmounted = unmountedHarness.wrapper.vm.finish()
+    unmountedHarness.wrapper.unmount()
+    await expect(unmounted).resolves.toBe(false)
   })
 
   it('reports a blocked microphone policy before constructing recognition', () => {
