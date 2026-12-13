@@ -236,11 +236,11 @@ const de = {
     uploading: 'Anhang wird gespeichert …', removeFile: 'Anhang {name} entfernen', retryUpload: 'Anhang erneut übertragen',
     documentPrompt: 'Bitte besprich die angehängten Dokumente mit mir.', documentEvidence: 'Hochgeladener Anhang',
     documentPermission: ' Außerdem erhält dieser Anbieter die Anhänge, die du in deinen Gesprächen sendest, vollständig einschließlich möglicher Metadaten. Die Schalter für CaloGraph-Daten filtern den Inhalt dieser Anhänge nicht.',
-    dictate: 'Nachricht diktieren', stopDictation: 'Diktat beenden', listening: 'Mikrofon aktiv – sprich deine Nachricht. Beenden, prüfen und anschließend selbst senden.',
+    dictate: 'Nachricht diktieren', stopDictation: 'Aufnahme stoppen', listening: 'Mikrofon aktiv – sprich deine Nachricht. Du kannst stoppen oder direkt senden.', finishingDictation: 'Aufnahme wird beendet. Erkannte Wörter werden noch ergänzt.',
     dictationUnsupported: 'Dein Browser unterstützt Diktieren hier nicht. Verwende einen unterstützten Browser auf HTTPS oder localhost.',
     dictationPrivacy: 'Zum Diktieren benötigt dein Browser Zugriff auf dein Mikrofon. Seine Spracherkennung kann Audio an einen externen Sprachdienst übertragen. CaloGraph speichert kein Audio. Der erkannte Text erscheint im Eingabefeld und wird erst gesendet, wenn du auf Senden klickst.',
     startDictation: 'Mikrofon freigeben und diktieren',
-    dictationErrors: { unsupported: 'Diktieren ist in diesem Browser oder unter dieser Adresse nicht verfügbar.', permission: 'Das Mikrofon ist nicht verfügbar oder wurde nicht freigegeben. Prüfe die Berechtigungen deines Browsers.', unavailable: 'Die Spracherkennung ist nicht verfügbar. Bitte erneut versuchen oder die Nachricht eingeben.' },
+    dictationErrors: { unsupported: 'Diktieren ist in diesem Browser oder unter dieser Adresse nicht verfügbar.', policy: 'Diese Seite darf laut Browserrichtlinie nicht auf das Mikrofon zugreifen.', permission: 'Der Browser hat den Mikrofonzugriff nicht freigegeben. Prüfe die Mikrofonberechtigung für diese Seite.', device: 'Das Mikrofon konnte nicht verwendet werden. Prüfe die Geräteauswahl und die Mikrofonfreigabe im Betriebssystem.', service: 'Die Spracherkennung ist in diesem Browser nicht verfügbar oder gesperrt. Du kannst die Nachricht weiter eintippen.', network: 'Der Sprachdienst ist wegen eines Verbindungsfehlers nicht erreichbar. Bitte erneut versuchen.', noSpeech: 'Es wurde keine Sprache erkannt. Bitte erneut versuchen und ins Mikrofon sprechen.', unavailable: 'Die Spracherkennung ist nicht verfügbar. Bitte erneut versuchen oder die Nachricht eingeben.', finishTimeout: 'Die Aufnahme wurde nicht rechtzeitig beendet. Prüfe deinen Text und sende ihn erneut.' },
     analysisDated: 'Analyse -- {date}', deleteNamed: 'Gespräch „{title}“ löschen',
 
     settings: 'Einstellungen',
@@ -271,7 +271,7 @@ const de = {
     retryDelivery: 'Anfrage erneut prüfen', retryNew: 'Neue Anfrage starten', pollFailed: 'Der Status konnte nicht geladen werden. Die bestehende Anfrage bleibt erhalten.',
     cancelFailed: 'Die Anfrage konnte nicht abgebrochen werden.', deleteFailed: 'Das Gespräch konnte nicht gelöscht werden.',
     delete: 'Gespräch löschen', deleteHelp: 'Dieses Gespräch und seine gespeicherten Antworten werden gelöscht. Deine Ernährungsdaten bleiben erhalten.',
-    evidence: 'Datengrundlage', limitations: 'Grenzen der Einschätzung',
+    evidence: 'Datengrundlage', limitations: 'Grenzen der Einschätzung', table: 'Antworttabelle',
     findings: { observation: 'Beobachtung', interpretation: 'Einordnung', guidance: 'Möglicher nächster Schritt' },
     failures: {
       invalidRequest: 'Der Anbieter hat die Anfrage abgelehnt. Prüfe das ausgewählte Modell und versuche eine einfachere Anfrage.',

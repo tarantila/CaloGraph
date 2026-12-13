@@ -233,11 +233,11 @@ const en = {
     uploading: 'Saving attachment …', removeFile: 'Remove attachment {name}', retryUpload: 'Retry attachment upload',
     documentPrompt: 'Please discuss the attached documents with me.', documentEvidence: 'Uploaded attachment',
     documentPermission: ' This provider also receives attachments you send in your conversations in full, including possible metadata. CaloGraph data switches do not filter attachment contents.',
-    dictate: 'Dictate message', stopDictation: 'Stop dictation', listening: 'Microphone active — dictate your message. Stop, review and send it yourself.',
+    dictate: 'Dictate message', stopDictation: 'Stop recording', listening: 'Microphone active — dictate your message. You can stop or send now.', finishingDictation: 'Stopping recording. Adding any final recognized words.',
     dictationUnsupported: 'This browser does not support dictation here. Use a supported browser on HTTPS or localhost.',
     dictationPrivacy: 'Dictation requires microphone access in your browser. Its speech recognition may transfer audio to an external speech service. CaloGraph does not store audio. Recognized text appears in the input field and is only sent when you press Send.',
     startDictation: 'Allow microphone and dictate',
-    dictationErrors: { unsupported: 'Dictation is unavailable in this browser or at this address.', permission: 'The microphone is unavailable or permission was denied. Check your browser permissions.', unavailable: 'Speech recognition is unavailable. Try again or type your message.' },
+    dictationErrors: { unsupported: 'Dictation is unavailable in this browser or at this address.', policy: 'This page is not allowed to use the microphone by the browser policy.', permission: 'The browser did not grant microphone access. Check this site’s microphone permission.', device: 'The microphone could not be used. Check the selected input device and system microphone permission.', service: 'Speech recognition is unavailable or blocked in this browser. You can continue typing your message.', network: 'The speech service could not be reached because of a connection error. Try again.', noSpeech: 'No speech was recognized. Try again and speak into the microphone.', unavailable: 'Speech recognition is unavailable. Try again or type your message.', finishTimeout: 'Recording did not stop in time. Review your text and send it again.' },
     analysisDated: 'Analysis -- {date}', deleteNamed: 'Delete conversation “{title}”',
 
     settings: 'Settings',
@@ -267,7 +267,7 @@ const en = {
     retryDelivery: 'Check request again', retryNew: 'Start a new request', pollFailed: 'The status could not be loaded. Your existing request is preserved.',
     cancelFailed: 'The request could not be cancelled.', deleteFailed: 'The conversation could not be deleted.',
     delete: 'Delete conversation', deleteHelp: 'This conversation and its saved responses will be deleted. Your nutrition data will be preserved.',
-    evidence: 'Supporting data', limitations: 'Assessment limitations',
+    evidence: 'Supporting data', limitations: 'Assessment limitations', table: 'Answer table',
     findings: { observation: 'Observation', interpretation: 'Interpretation', guidance: 'Possible next step' },
     failures: {
       invalidRequest: 'The provider rejected the request. Check the selected model and try a simpler request.',

@@ -97,10 +97,15 @@ later conversation turn; selecting a file does not mean every model can read it
 successfully.
 
 Voice input is available only in browsers that support speech recognition and
-when microphone permission is granted; HTTPS or localhost is required. Review
-the recognized text before sending. Speech recognition is browser-managed, so
-audio does not enter the CaloGraph backend. Depending on the browser, it may be
-sent to an external speech service; CaloGraph does not store the audio.
+when microphone permission is granted; HTTPS or localhost is required. Stop the
+recording to review the recognized text, or choose **Send** while recording to
+finish recognition and send the completed draft. Speech recognition is
+browser-managed, so audio does not enter the CaloGraph backend. Depending on
+the browser, it may be sent to an external speech service; CaloGraph does not
+store the audio.
+The disclosure is acknowledged once per account in this browser. You can start
+dictation directly on later visits; browser microphone permission remains under
+the browser's control.
 
 ## Reading answers carefully
 
@@ -110,6 +115,12 @@ filled from a lower-priority source. Missing data remains different from an
 explicitly recorded zero. Gaps in the data do not prove that a food was not
 eaten, and the Expert should not invent missing facts. Ask it to identify gaps
 when they affect an answer.
+
+Answers are written as concise conversation, with a few useful findings rather
+than a domain-by-domain report. Important qualifications appear beside the
+claim they qualify. You can ask which source, dates, or coverage support an
+answer; the Expert will explain from the supplied records in plain language.
+Tables and lists in an answer are formatted for reading on narrow screens.
 
 Answers are observations based on the available records, not diagnoses or
 medical advice. Profile information is context from your account; a chat does

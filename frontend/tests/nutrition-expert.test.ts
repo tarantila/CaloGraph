@@ -41,7 +41,7 @@ function dispatchTransfer(target: Element, type: string, options: { files?: File
   target.dispatchEvent(event)
   return event
 }
-async function mounted(query = '') {
+async function mounted(query = '', userId = 'synthetic-owner') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/nutrition-expert', name: 'nutrition-expert', component: { template: '<div />' } },
     { path: '/settings/providers', name: 'account-ai-providers', component: { template: '<div />' } },
@@ -49,8 +49,8 @@ async function mounted(query = '') {
   ] })
   await router.push('/nutrition-expert' + query)
   setActivePinia(createPinia())
-  useAuthStore().user = { id: 'synthetic-owner', username: 'synthetic-owner', language: 'en', timezone: 'Europe/Berlin', week_starts_on: 0, raw_payload_retention_days: 30, is_admin: false, is_active: true, deactivated_at: null }
-  setAuthenticatedIdentity('synthetic-owner')
+  useAuthStore().user = { id: userId, username: userId, language: 'en', timezone: 'Europe/Berlin', week_starts_on: 0, raw_payload_retention_days: 30, is_admin: false, is_active: true, deactivated_at: null }
+  setAuthenticatedIdentity(userId)
   const wrapper = mount(NutritionExpertView, { global: { plugins: [router] } })
   wrappers.push(wrapper)
   await flushPromises()
@@ -61,6 +61,8 @@ function savedRun(id: string, payload: RunPut): RunView {
   return { ...payload, id, conversation_id: conversations[0]!.id, state: 'succeeded', error_code: null, provider_kind: 'local', model_id: 'synthetic-model', created_at: '2026-11-14T01:00:00Z', dispatched_at: '2026-11-14T01:00:00Z', finished_at: '2026-11-14T01:00:01Z', coverage_start: '2020-01-01', coverage_end: '2026-11-14', answer: { text: 'Synthetic response <script>unsafe</script>', findings: [{ kind: 'observation', text: 'Grounded finding', evidence_ids: ['nutrition:day:2026-11-14'] }] } }
 }
 beforeEach(() => {
+  window.localStorage.removeItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')
+  window.localStorage.removeItem('calograph.nutrition-expert.dictation-notice.v1.other-owner')
   setLocale('en'); wrappers = []; conversations = []; turns = []; activeRun = null; delivered = []; grants = {}; attachments = []; pagedHistory = false; releaseConversationList = null; conversationListRequestCount = 0; nextUploadFailure = undefined; lostResponse = false
   state = { connection, generation_available: true, consent: null, preferences: { data_domains: ['nutrition', 'targets', 'weight', 'activity', 'profile', 'health_context'], include_meal_names: true, configuration_version: 1 } }
   nextUploadFailure = undefined
@@ -388,8 +390,37 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.get('.answer-text').text()).toContain('unmatched **marker')
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.expert-finding strong').text()).toBe('Observation')
-    expect(wrapper.get('.answer-limitations strong').text()).toBe('Limitations')
+    expect(wrapper.get('.expert-finding').text()).toContain('Observation stays readable')
+    expect(wrapper.findAll('.expert-finding')[1]!.text()).toContain('Limitations stay readable')
     expect(wrapper.get('.legacy-follow-up strong').text()).toBe('Clarification')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.find('.answer-limitations').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Supporting data')
+    expect(writes()).toHaveLength(0)
+  })
+  it('renders safe readable Markdown tables and keeps malformed tables as text', async () => {
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    turns = [{
+      ...savedRun('formatted-table', { kind: 'chat', message: 'A table check', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
+      answer: {
+        text: '| Nutrient | Amount |\n| --- | ---: |\n| **Protein** | 85 g |\n| Fiber \\| notes | 20 g |\n\n3. First recorded day\n7. Another recorded day\n\n<script>alert(1)</script> [unsafe](javascript:alert(1))\n\n| malformed | row |\n| not a separator |',
+        findings: [{ kind: 'observation', text: 'A supported pattern.', evidence_ids: ['nutrition:day:2026-11-14'] }],
+      },
+    }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    const table = wrapper.get('.assistant-table')
+    expect(table.findAll('th').map(cell => cell.text())).toEqual(['Nutrient', 'Amount'])
+    expect(table.findAll('tbody td').map(cell => cell.text())).toEqual(['Protein', '85 g', 'Fiber | notes', '20 g'])
+    expect(table.get('strong').text()).toBe('Protein')
+    expect(wrapper.findAll('.answer-text ol li').map(item => item.attributes('value'))).toEqual(['3', '7'])
+    expect(wrapper.find('.assistant-text script, .assistant-text a, .assistant-text img').exists()).toBe(false)
+    expect(wrapper.get('.answer-text').text()).toContain('<script>alert(1)</script> [unsafe](javascript:alert(1))')
+    expect(wrapper.get('.answer-text').text()).toContain('| malformed | row |')
+    expect(wrapper.get('.expert-finding').text()).toContain('A supported pattern.')
+    expect(wrapper.find('h3').exists()).toBe(false)
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.get('.assistant-table-scroll').attributes('aria-label')).toBe('Answer table')
+    expect(writes()).toHaveLength(0)
   })
   it('formats assistant attachment references with known filenames or a generic label only', async () => {
     const earlierId = '11111111-1111-4111-8111-111111111111'
@@ -413,11 +444,11 @@ describe('Nutrition Expert chat', () => {
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
     expect(wrapper.findAll('.answer-text')[0]!.text()).toBe(`Earlier ${unsafeName}; unknown Uploaded attachment`)
-    expect(wrapper.findAll('.expert-finding p')[0]!.text()).toBe('Current current-report.pdf')
+    expect(wrapper.findAll('.expert-finding')[0]!.text()).toBe('Current current-report.pdf')
     expect(wrapper.findAll('.answer-text')[1]!.text()).toBe('Current current-report.pdf')
     expect(wrapper.find('.user-message p').text()).toBe(`User mentioned attachment:${earlierId}`)
     expect(wrapper.find('img').exists()).toBe(false)
-    expect(wrapper.get('.expert-finding').text()).toContain('Uploaded attachment')
+    expect(wrapper.get('.expert-finding').text()).toContain('Current current-report.pdf')
     await wrapper.get('.follow-ups button').trigger('click')
     expect(wrapper.get('textarea').element).toHaveProperty('value', 'Continue with current-report.pdf')
   })
@@ -1202,12 +1233,12 @@ describe('Nutrition Expert chat', () => {
     expect(writes().filter(([path]) => path.includes('/consents/')).map(([, options]) => JSON.parse(String(options?.body)).include_attachments)).toEqual([false, false])
   })
   it('asks before dictation, fills the draft and never sends recognized speech automatically', async () => {
-    const instances: Array<{ onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null; start: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn> }> = []
-    const start = vi.fn(); const abort = vi.fn()
+    const instances: Array<{ onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn> }> = []
+    const start = vi.fn(); const stop = vi.fn(); const abort = vi.fn()
     class FakeRecognition {
       lang = ''; continuous = false; interimResults = false
       onresult = null; onerror = null; onend = null
-      start = start; abort = abort
+      start = start; stop = stop; abort = abort
       constructor() { instances.push(this) }
     }
     vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
@@ -1218,11 +1249,220 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.get('[role="dialog"]').text()).toContain('external speech service')
     await button(wrapper, 'Allow microphone and dictate').trigger('click')
     expect(start).toHaveBeenCalledOnce()
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBe('acknowledged')
     instances[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'How is my fiber intake?' } } } })
     await flushPromises()
     expect(wrapper.get('textarea').element).toHaveProperty('value', 'How is my fiber intake?')
     expect(delivered).toHaveLength(0)
-    await wrapper.get('button[aria-label="Stop dictation"]').trigger('click')
-    expect(abort).toHaveBeenCalledOnce()
+    expect(wrapper.get('button.composer-stop').attributes('aria-label')).toBe('Stop recording')
+    expect(wrapper.get('button.composer-stop').attributes('title')).toBe('Stop recording')
+    expect(wrapper.get('button.composer-stop').text()).toBe('')
+    await wrapper.get('button.composer-stop').trigger('click')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(abort).not.toHaveBeenCalled()
+    instances[0]!.onend!()
+    await flushPromises()
+    expect(delivered).toHaveLength(0)
+  })
+
+  it('remembers the disclosure after remount for the same account and keeps it separate by account', async () => {
+    const starts: number[] = []
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = vi.fn(() => starts.push(1)); stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const first = await mounted()
+    await first.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await first.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(first.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    await button(first.wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(starts).toHaveLength(1)
+    first.wrapper.unmount()
+
+    const sameAccount = await mounted()
+    await sameAccount.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await sameAccount.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(sameAccount.wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(starts).toHaveLength(2)
+    sameAccount.wrapper.unmount()
+
+    const otherAccount = await mounted('', 'other-owner')
+    await otherAccount.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await otherAccount.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(otherAccount.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    expect(starts).toHaveLength(2)
+  })
+
+  it('does not remember a canceled disclosure or persist a stale confirmation', async () => {
+    const start = vi.fn()
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = start; stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const canceled = await mounted()
+    await canceled.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await canceled.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(canceled.wrapper, 'Cancel').trigger('click')
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBeNull()
+    await canceled.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    expect(canceled.wrapper.find('[role="dialog"]').exists()).toBe(true)
+    canceled.wrapper.unmount()
+
+    const stale = await mounted()
+    await stale.wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await stale.wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    const auth = useAuthStore()
+    setAuthenticatedIdentity('other-owner'); auth.user = { ...auth.user!, id: 'other-owner' }
+    await button(stale.wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.synthetic-owner')).toBeNull()
+    expect(window.localStorage.getItem('calograph.nutrition-expert.dictation-notice.v1.other-owner')).toBeNull()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('continues dictation when browser storage is unavailable', async () => {
+    const start = vi.fn()
+    class FakeRecognition { lang = ''; continuous = false; interimResults = false; onresult = null; onerror = null; onend = null; start = start; stop = vi.fn(); abort = vi.fn() }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    const { wrapper } = await mounted()
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(start).toHaveBeenCalledOnce()
+    expect(wrapper.find('button.composer-stop').exists()).toBe(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('waits for the final recognized words after Send and submits exactly once', async () => {
+    const instances: Array<{ onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; onend: (() => void) | null; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn> }> = []
+    const start = vi.fn(); const stop = vi.fn(); const abort = vi.fn()
+    class FakeRecognition {
+      lang = ''; continuous = false; interimResults = false
+      onresult = null; onerror = null; onend = null
+      start = start; stop = stop; abort = abort
+      constructor() { instances.push(this) }
+    }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const { wrapper } = await mounted()
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    expect(wrapper.get('.composer-send').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form.chat-composer').trigger('submit')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(abort).not.toHaveBeenCalled()
+    expect(delivered).toHaveLength(0)
+    instances[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'How is my fiber intake?' } } } })
+    instances[0]!.onend!()
+    await flushPromises()
+    if (wrapper.find('[role="dialog"]').exists()) await button(wrapper, 'Allow and start').trigger('click')
+    await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.message).toBe('How is my fiber intake?')
+    await wrapper.get('.composer-send').trigger('click')
+    await wrapper.get('form.chat-composer').trigger('submit')
+    await flushPromises()
+    expect(delivered).toHaveLength(1)
+  })
+
+  it.each(['suggestion', 'reuse'] as const)('locks %s and attachment changes while finishing an explicitly sent dictation', async action => {
+    conversations = [{ id: 'locked-conversation', mode: 'analysis', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const originalFile: AttachmentView = { id: 'original-file', file_name: 'original.pdf', media_type: 'application/pdf', byte_size: 20, created_at: '2026-11-14T00:00:00Z' }
+    const olderFile: AttachmentView = { ...originalFile, id: 'older-file', file_name: 'older.pdf' }
+    attachments = [originalFile]
+    grants.nutrition_chat = { id: 'chat-grant', connection_id: connection.id, include_attachments: true }
+    grants.nutrition_check_in = { id: 'analysis-grant', connection_id: connection.id, include_attachments: true }
+    const original: RunPut = { kind: 'chat', message: 'Previous message', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'chat-grant' }
+    turns = [
+      { ...savedRun('suggestion-source', original), answer: { text: 'Previous answer', findings: [], limitations: [], follow_up: [], suggested_messages: ['Replace the draft'] } },
+      { ...savedRun('reuse-source', { ...original, kind: 'analysis', message: 'Replace with old analysis' }), state: 'failed', answer: null, attachments: [olderFile] },
+    ]
+    const recognition: { onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; onend: (() => void) | null }[] = []
+    class FakeRecognition {
+      lang = ''; continuous = false; interimResults = false
+      onresult = null; onerror = null; onend = null
+      start = vi.fn(); stop = vi.fn(); abort = vi.fn()
+      constructor() { recognition.push(this) }
+    }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const { wrapper } = await mounted('?conversation=locked-conversation')
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    recognition[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'Original dictated message' } } } })
+    await wrapper.get('form.chat-composer').trigger('submit')
+    const replacement = action === 'suggestion' ? wrapper.get('.follow-ups button') : button(wrapper, 'Reuse message')
+    expect(replacement.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.draft-attachments button').attributes('disabled')).toBeDefined()
+    // Exercise the handlers as well as native disabled-control behavior.
+    replacement.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    wrapper.get('.draft-attachments button').element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    recognition[0]!.onend!()
+    await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]).toMatchObject({ kind: 'chat', message: 'Original dictated message', attachment_ids: ['original-file'] })
+    expect(apiMock.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it.each(['navigation', 'account switch', 'unmount'] as const)('cancels a pending finish after %s', async scenario => {
+    const instances: Array<{ onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; onend: (() => void) | null; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = []
+    const start = vi.fn(); const stop = vi.fn()
+    class FakeRecognition {
+      lang = ''; continuous = false; interimResults = false
+      onresult = null; onerror = null; onend = null
+      start = start; stop = stop; abort = vi.fn()
+      constructor() { instances.push(this) }
+    }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const { wrapper, router } = await mounted()
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    instances[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'old conversation words' } } } })
+    const lateResult = instances[0]!.onresult
+    await wrapper.get('form.chat-composer').trigger('submit')
+    expect(stop).toHaveBeenCalledOnce()
+    if (scenario === 'navigation') await router.push({ query: {} })
+    else if (scenario === 'account switch') {
+      useAuthStore().user = { ...useAuthStore().user!, id: 'different-owner' }
+      setAuthenticatedIdentity('different-owner')
+    } else wrapper.unmount()
+    await flushPromises()
+    lateResult?.({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'must be ignored' } } } })
+    expect(delivered).toHaveLength(0)
+    if (scenario !== 'navigation') { wrapper.unmount(); return }
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('textarea').setValue('new conversation message')
+    await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+    if (wrapper.find('[role="dialog"]').exists()) await button(wrapper, 'Allow and start').trigger('click')
+    await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.message).toBe('new conversation message')
+  })
+
+  it('keeps a timed-out dictation draft unsent and allows an explicit retry', async () => {
+    vi.useFakeTimers()
+    const instances: Array<{ onresult: ((event: { results: { length: number; 0: { isFinal: boolean; 0: { transcript: string } } } }) => void) | null; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = []
+    const start = vi.fn(); const stop = vi.fn()
+    class FakeRecognition {
+      lang = ''; continuous = false; interimResults = false
+      onresult = null; onerror = null; onend = null
+      start = start; stop = stop; abort = vi.fn()
+      constructor() { instances.push(this) }
+    }
+    vi.stubGlobal('isSecureContext', true); vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    const { wrapper } = await mounted()
+    await wrapper.get('.entry-card:nth-child(2)').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="Dictate message"]').trigger('click')
+    await button(wrapper, 'Allow microphone and dictate').trigger('click')
+    instances[0]!.onresult!({ results: { length: 1, 0: { isFinal: true, 0: { transcript: 'review before retry' } } } })
+    await wrapper.get('form.chat-composer').trigger('submit')
+    await vi.advanceTimersByTimeAsync(3000); await flushPromises()
+    expect(delivered).toHaveLength(0)
+    expect(wrapper.get('textarea').element).toHaveProperty('value', 'review before retry')
+    expect(wrapper.get('[role="alert"]').text()).toContain('did not stop in time')
+    await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+    if (wrapper.find('[role="dialog"]').exists()) await button(wrapper, 'Allow and start').trigger('click')
+    await flushPromises()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.message).toBe('review before retry')
+    vi.useRealTimers()
   })
 })

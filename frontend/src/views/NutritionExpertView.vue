@@ -41,9 +41,31 @@ let composerResizeObserver: ResizeObserver | null = null
 const uploading = ref(false)
 const dictationConsent = ref(false)
 let dictationAllowed = false
+const dictationNoticeStorageKey = (userId: string) => `calograph.nutrition-expert.dictation-notice.v1.${encodeURIComponent(userId)}`
+function hasAcknowledgedDictationNotice(): boolean {
+  const userId = ownerIdentity.userId
+  if (!userId || typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(dictationNoticeStorageKey(userId)) === 'acknowledged'
+  } catch {
+    return false
+  }
+}
+function acknowledgeDictationNotice(): void {
+  const userId = ownerIdentity.userId
+  if (!userId || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(dictationNoticeStorageKey(userId), 'acknowledged')
+  } catch {
+    // Keep dictation available for this view when browser storage is unavailable.
+  }
+}
 const reusedAttachmentIds = new Set<string>()
 const pendingUpload = ref<{ file: File; id: string; conversationId: string } | null>(null)
 const dictation = useDictation(text => { if (sessionCurrent()) draft.value = text })
+const endingDictationForSend = ref(false)
+let endingDictationToken: symbol | null = null
+const dictationDraftLocked = computed(() => dictation.recording.value || dictation.finishing.value || endingDictationForSend.value)
 const requiresDocuments = computed(() => Boolean(selectedFiles.value.length || turns.value.some(turn => turn.state === 'succeeded' && turn.attachments?.length)))
 const transcript = ref<HTMLElement | null>(null)
 function resizeComposer(): void {
@@ -85,10 +107,11 @@ function isAccountOperationBusy(failure: unknown): boolean {
     && failure.problemType === 'urn:calograph:problem:user-operation-busy'
 }
 function resetFileDrag(): void { fileDragDepth = 0; fileDragActive.value = false }
+function cancelDictationSend(): void { endingDictationToken = null; endingDictationForSend.value = false }
 function reloadSession(): void { window.location.reload() }
 watch(() => auth.user?.id, () => {
   if (sessionCurrent()) return
-  dictation.stop(); stopPolling(); stopOtherRunPolling(); generation++
+  dictation.stop(); cancelDictationSend(); stopPolling(); stopOtherRunPolling(); generation++
   resetFileDrag()
   dictationConsent.value = false
   setup.value = null; conversation.value = null; conversations.value = []; turns.value = []
@@ -278,7 +301,7 @@ function openConversation(id: string): Promise<void> {
 async function loadConversation(id: string): Promise<void> {
   if (!sessionCurrent()) return
   const token = ++generation
-  stopPolling(); stopOtherRunPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; error.value = ''; turns.value = []; conversation.value = null; submission.value = null; pending = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false
+  stopPolling(); stopOtherRunPolling(); dictation.stop(); dictation.failure.value = ''; cancelDictationSend(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; error.value = ''; turns.value = []; conversation.value = null; submission.value = null; pending = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false
   loading.value = true
   try {
     const [item, firstPage, drafts] = await Promise.all([
@@ -312,7 +335,7 @@ async function loadConversation(id: string): Promise<void> {
 }
 watch(() => route.query.conversation, id => {
   if (typeof id === 'string') { if (conversation.value?.id !== id) void openConversation(id) }
-  else { generation++; const token = generation; stopPolling(); stopOtherRunPolling(); dictation.stop(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; conversation.value = null; turns.value = []; draft.value = ''; submission.value = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false; void loadConversations().catch(() => { if (current(token)) error.value = t('expertChat.loadFailed') }) }
+  else { generation++; const token = generation; stopPolling(); stopOtherRunPolling(); dictation.stop(); cancelDictationSend(); resetFileDrag(); selectedFiles.value = []; reusedAttachmentIds.clear(); pendingUpload.value = null; conversation.value = null; turns.value = []; draft.value = ''; submission.value = null; permission.value = false; busy.value = false; uploading.value = false; busyConflictNotice.value = false; void loadConversations().catch(() => { if (current(token)) error.value = t('expertChat.loadFailed') }) }
 })
 async function start(mode: Mode): Promise<void> {
   const token = generation
@@ -363,6 +386,30 @@ async function requestSend(kind: Mode, message: string): Promise<void> {
   }
   finally { if (current(token)) busy.value = false }
 }
+async function sendComposerMessage(): Promise<void> {
+  const token = generation
+  const conversationId = conversation.value?.id
+  if (!current(token) || !conversationId || busy.value || uploading.value || pendingUpload.value
+    || active.value || activeRunElsewhere.value || submission.value || endingDictationForSend.value
+    || (!draft.value.trim() && !selectedFiles.value.length && !dictation.recording.value) || !setup.value?.generation_available) return
+  const operation = Symbol('dictation-send')
+  endingDictationToken = operation
+  endingDictationForSend.value = true
+  dictation.failure.value = ''
+  try {
+    if (dictation.recording.value) {
+      const finished = await dictation.finish()
+      if (!finished) {
+        if (current(token) && conversation.value?.id === conversationId && !dictation.failure.value) error.value = t('expertChat.dictationErrors.finishTimeout')
+        return
+      }
+    }
+    if (!current(token) || conversation.value?.id !== conversationId) return
+    await requestSend(draftKind.value, draft.value)
+  } finally {
+    if (endingDictationToken === operation) cancelDictationSend()
+  }
+}
 function handleComposerKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
   // Keep newlines available during IME composition, including browsers that
@@ -370,7 +417,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   if (event.repeat) return
-  void requestSend(draftKind.value, draft.value)
+  void sendComposerMessage()
 }
 async function acceptPermission(): Promise<void> {
   const token = generation
@@ -518,7 +565,7 @@ function transferHasFiles(transfer: DataTransfer | null): boolean {
 }
 function canUploadFiles(): boolean {
   return current() && Boolean(conversation.value) && !busy.value && !uploading.value
-    && !pendingUpload.value && !active.value && !submission.value && !dictation.recording.value
+    && !pendingUpload.value && !active.value && !submission.value && !dictationDraftLocked.value
 }
 function handleFileDragEnter(event: DragEvent): void {
   if (!transferHasFiles(event.dataTransfer)) return
@@ -569,7 +616,7 @@ async function uploadFiles(files: readonly File[]): Promise<void> {
 }
 async function uploadPending(): Promise<void> {
   const token = generation
-  if (!current(token)) return
+  if (!current(token) || dictationDraftLocked.value) return
   const item = pendingUpload.value
   if (!item) return
   uploading.value = true; error.value = ''
@@ -590,7 +637,7 @@ async function uploadPending(): Promise<void> {
 async function removeAttachment(item: AttachmentView): Promise<void> {
   const token = generation
   if (!current(token)) return
-  if (!conversation.value || uploading.value || busy.value) return
+  if (!conversation.value || uploading.value || busy.value || dictationDraftLocked.value) return
   if (reusedAttachmentIds.has(item.id)) {
     selectedFiles.value = selectedFiles.value.filter(file => file.id !== item.id); reusedAttachmentIds.delete(item.id); return
   }
@@ -604,7 +651,7 @@ async function removeAttachment(item: AttachmentView): Promise<void> {
 }
 function reuseTurn(turn: RunView): void {
   if (!sessionCurrent()) return
-  if (busy.value || uploading.value || active.value || submission.value) return
+  if (busy.value || uploading.value || active.value || submission.value || dictationDraftLocked.value) return
   draft.value = turn.message
   draftKind.value = turn.kind
   selectedFiles.value = [...(turn.attachments ?? [])]
@@ -614,7 +661,7 @@ function reuseTurn(turn: RunView): void {
 }
 function useSuggestedMessage(value: string): void {
   const token = generation
-  if (!current(token) || busy.value || uploading.value || active.value || submission.value) return
+  if (!current(token) || busy.value || uploading.value || active.value || submission.value || dictationDraftLocked.value) return
   draft.value = displayAssistantText(value)
   draftKind.value = 'chat'
   void nextTick(() => {
@@ -622,21 +669,18 @@ function useSuggestedMessage(value: string): void {
   })
 }
 function toggleDictation(): void {
-  if (dictation.recording.value) { dictation.stop(); return }
+  if (dictation.recording.value) { void dictation.finish(); return }
   if (!sessionCurrent()) return
   if (busy.value || uploading.value || active.value) return
-  if (!dictationAllowed) { dictationConsent.value = true; return }
+  if (!dictationAllowed && !hasAcknowledgedDictationNotice()) { dictationConsent.value = true; return }
   dictation.start(draft.value, i18n.global.locale.value)
 }
 function allowDictation(): void {
   if (!sessionCurrent()) return
-  dictationAllowed = true; dictationConsent.value = false
+  dictationAllowed = true
+  acknowledgeDictationNotice()
+  dictationConsent.value = false
   dictation.start(draft.value, i18n.global.locale.value)
-}
-function evidenceLabel(id: string): string {
-  const domain = id.split(':')[0]
-  const dates = id.match(/\d{4}-\d{2}-\d{2}/g)
-  return `${domain === 'attachment' ? t('expertChat.documentEvidence') : t(`expertSettings.domains.${domain}.label`, domain ?? '')}${dates ? ' · ' + dates.join(' – ') : ''}`
 }
 onMounted(async () => {
   const token = generation
@@ -671,14 +715,14 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             <div class="message-row user-message-row"><div class="user-message"><span class="message-author">{{ t('expertChat.you') }}</span><p>{{ turn.message }}</p><ul v-if="turn.attachments?.length" class="sent-attachments"><li v-for="file in turn.attachments" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" />{{ file.file_name }}</li></ul></div><span class="message-avatar user-avatar" aria-hidden="true"><PhUser :size="17" /></span></div>
             <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ successfulAttempt(turn)?.model_id ?? turn.model_id }}</span></span>
               <p v-if="(successfulAttempt(turn)?.position ?? 0) > 0" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${successfulAttempt(turn)?.provider_kind ?? turn.provider_kind}`) }) }}</p>
-              <template v-if="turn.answer"><p class="answer-text"><AssistantText :text="displayAssistantText(turn.answer.text)" /></p><section v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding"><h3>{{ t(`expertChat.findings.${finding.kind}`) }}</h3><p><AssistantText :text="displayAssistantText(finding.text)" /></p><details v-if="finding.evidence_ids.length"><summary>{{ t('expertChat.evidence') }}</summary><ul><li v-for="id in finding.evidence_ids" :key="id">{{ evidenceLabel(id) }}</li></ul></details></section><aside v-if="turn.answer.limitations?.length" class="answer-limitations"><h3>{{ t('expertChat.limitations') }}</h3><ul><li v-for="item in turn.answer.limitations" :key="item"><AssistantText :text="displayAssistantText(item)" /></li></ul></aside><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><p v-for="(item, index) in turn.answer.follow_up" :key="index"><AssistantText :text="displayAssistantText(item)" /></p></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
+              <template v-if="turn.answer"><AssistantText class="answer-text" :text="displayAssistantText(turn.answer.text)" :table-label="t('expertChat.table')" /><AssistantText v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding" :text="displayAssistantText(finding.text)" :table-label="t('expertChat.table')" /><AssistantText v-for="(item, index) in turn.answer.limitations ?? []" :key="`qualification-${index}`" class="expert-finding" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><AssistantText v-for="(item, index) in turn.answer.follow_up" :key="index" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active || dictationDraftLocked" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
               <div v-else-if="['queued', 'running'].includes(turn.state)" class="typing-indicator" role="status">
                 <span class="sr-only">{{ t(`expertChat.states.${turn.state}`) }}</span>
                 <span class="typing-dots" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="typing-dot" /></span>
               </div>
               <p v-else>{{ t(`expertChat.states.${turn.state}`) }}</p>
               <p v-if="safeFailure(turn)" class="expert-subtle run-failure-reason">{{ safeFailure(turn) }}</p>
-              <button v-if="['failed', 'interrupted', 'cancelled'].includes(turn.state)" class="button secondary" type="button" :disabled="busy || !!active || !!submission" @click="reuseTurn(turn)">{{ t('expertChat.reuseTurn') }}</button>
+              <button v-if="['failed', 'interrupted', 'cancelled'].includes(turn.state)" class="button secondary" type="button" :disabled="busy || !!active || !!submission || dictationDraftLocked" @click="reuseTurn(turn)">{{ t('expertChat.reuseTurn') }}</button>
             </div></div>
           </article>
         </div>
@@ -691,26 +735,27 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
           {{ t('expertChat.runConflictUnsent') }}
           <button v-if="otherRunPollFailed" type="button" class="button secondary" @click="syncOtherRun">{{ t('common.tryAgain') }}</button>
         </aside>
-        <form :class="['chat-composer', { 'file-drag-active': fileDragActive }]" @submit.prevent="requestSend(draftKind, draft)" @dragenter="handleFileDragEnter" @dragover="handleFileDragOver" @dragleave="handleFileDragLeave" @drop="handleFileDrop">
+        <form :class="['chat-composer', { 'file-drag-active': fileDragActive }]" @submit.prevent="sendComposerMessage" @dragenter="handleFileDragEnter" @dragover="handleFileDragOver" @dragleave="handleFileDragLeave" @drop="handleFileDrop">
           <p v-if="fileDragActive" class="file-drop-hint" role="status">{{ t('expertChat.dropFiles') }}</p>
-          <ul v-if="selectedFiles.length" class="draft-attachments"><li v-for="file in selectedFiles" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" /><span>{{ file.file_name }}</span><button type="button" :aria-label="t('expertChat.removeFile', { name: file.file_name })" :disabled="busy || uploading" @click="removeAttachment(file)"><PhX :size="14" aria-hidden="true" /></button></li></ul>
+          <ul v-if="selectedFiles.length" class="draft-attachments"><li v-for="file in selectedFiles" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" /><span>{{ file.file_name }}</span><button type="button" :aria-label="t('expertChat.removeFile', { name: file.file_name })" :disabled="busy || uploading || dictationDraftLocked" @click="removeAttachment(file)"><PhX :size="14" aria-hidden="true" /></button></li></ul>
           <label class="sr-only" for="expert-message">{{ t('expertChat.message') }}</label>
-          <textarea id="expert-message" ref="composerInput" v-model="draft" name="expert-message" rows="1" maxlength="8000" :placeholder="t('expertChat.placeholder')" :readonly="dictation.recording.value" :disabled="busy || !!submission" @input="draftKind = 'chat'" @keydown="handleComposerKeydown" />
+          <textarea id="expert-message" ref="composerInput" v-model="draft" name="expert-message" rows="1" maxlength="8000" :placeholder="t('expertChat.placeholder')" :readonly="dictationDraftLocked" :disabled="busy || !!submission" @input="draftKind = 'chat'" @keydown="handleComposerKeydown" />
           <div class="composer-toolbar">
             <div class="composer-tools">
               <input ref="fileInput" class="sr-only" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" multiple tabindex="-1" :aria-label="t('expertChat.attach')" @change="attachFiles" />
-              <button class="button secondary icon-button composer-icon" type="button" :title="t('expertChat.fileHelp')" :aria-label="t('expertChat.attach')" :disabled="busy || uploading || !!active || !!submission || dictation.recording.value" @click="fileInput?.click()"><PhPaperclip :size="20" aria-hidden="true" /></button>
-              <button class="button secondary icon-button composer-icon" type="button" :aria-label="dictation.recording.value ? t('expertChat.stopDictation') : t('expertChat.dictate')" :title="dictation.available.value ? t('expertChat.dictate') : t('expertChat.dictationUnsupported')" :aria-pressed="dictation.recording.value" :class="{ recording: dictation.recording.value }" :disabled="!dictation.available.value || busy || uploading || !!active || !!submission" @click="toggleDictation"><PhMicrophone :size="20" aria-hidden="true" /></button>
+              <button class="button secondary icon-button composer-icon" type="button" :title="t('expertChat.fileHelp')" :aria-label="t('expertChat.attach')" :disabled="busy || uploading || !!active || !!submission || dictationDraftLocked" @click="fileInput?.click()"><PhPaperclip :size="20" aria-hidden="true" /></button>
+              <button v-if="dictation.recording.value || dictation.finishing.value" class="button secondary icon-button composer-icon composer-stop" type="button" :aria-label="t('expertChat.stopDictation')" :title="t('expertChat.stopDictation')" :disabled="dictation.finishing.value" @click="toggleDictation"><PhStop :size="20" aria-hidden="true" /></button>
+              <button v-else class="button secondary icon-button composer-icon" type="button" :aria-label="t('expertChat.dictate')" :title="dictation.available.value ? t('expertChat.dictate') : t('expertChat.dictationUnsupported')" :disabled="!dictation.available.value || busy || uploading || !!active || !!submission || endingDictationForSend" @click="toggleDictation"><PhMicrophone :size="20" aria-hidden="true" /></button>
             </div>
             <button v-if="active" class="button secondary" type="button" :aria-label="t('expertChat.cancel')" :disabled="busy" @click="cancel"><PhStop :size="18" aria-hidden="true" />{{ t('expertChat.cancel') }}</button>
-            <button v-else class="button composer-send" type="submit" :disabled="(!draft.trim() && !selectedFiles.length) || busy || uploading || !!pendingUpload || dictation.recording.value || !!submission || !!activeRunElsewhere || !setup?.generation_available"><PhArrowUp :size="18" aria-hidden="true" /><span>{{ t('expertChat.send') }}</span></button></div>
-          <p v-if="uploading || dictation.recording.value" class="composer-status" role="status">{{ t(uploading ? 'expertChat.uploading' : 'expertChat.listening') }}</p>
+            <button v-else class="button composer-send" type="submit" :disabled="(!draft.trim() && !selectedFiles.length && !dictation.recording.value) || busy || uploading || !!pendingUpload || dictation.finishing.value || endingDictationForSend || !!submission || !!activeRunElsewhere || !setup?.generation_available"><PhArrowUp :size="18" aria-hidden="true" /><span>{{ t('expertChat.send') }}</span></button></div>
+          <p v-if="uploading || dictation.recording.value || dictation.finishing.value" class="composer-status" role="status">{{ t(uploading ? 'expertChat.uploading' : dictation.finishing.value ? 'expertChat.finishingDictation' : 'expertChat.listening') }}</p>
         </form>
         <p v-if="dictation.failure.value" role="alert" class="account-form-error composer-message">{{ t(`expertChat.dictationErrors.${dictation.failure.value}`) }}</p>
         <footer class="conversation-footer"><button type="button" :disabled="busy || !!active" @click="deleteTarget = conversation">{{ t('expertChat.delete') }}</button></footer>
       </section>
     </template>
-    <div v-if="error" class="account-form-error" role="alert"><p>{{ error }}</p><button v-if="!sessionCurrent()" class="button secondary" @click="reloadSession">{{ t('expertChat.reloadSession') }}</button><button v-if="pendingUpload" class="button secondary" :disabled="uploading" @click="uploadPending">{{ t('expertChat.retryUpload') }}</button><button v-if="submission" class="button secondary" :disabled="busy" @click="retryDelivery">{{ t('expertChat.retryDelivery') }}</button><button v-else-if="active" class="button secondary" @click="error = ''; poll(active)">{{ t('common.tryAgain') }}</button></div>
+    <div v-if="error" class="account-form-error" role="alert"><p>{{ error }}</p><button v-if="!sessionCurrent()" class="button secondary" @click="reloadSession">{{ t('expertChat.reloadSession') }}</button><button v-if="pendingUpload" class="button secondary" :disabled="uploading || dictationDraftLocked" @click="uploadPending">{{ t('expertChat.retryUpload') }}</button><button v-if="submission" class="button secondary" :disabled="busy" @click="retryDelivery">{{ t('expertChat.retryDelivery') }}</button><button v-else-if="active" class="button secondary" @click="error = ''; poll(active)">{{ t('common.tryAgain') }}</button></div>
     <ConfirmDialog v-if="permission" :open="true" :title="t('expertChat.permissionTitle')" :description="permissionDescription" :confirm-label="t('expertChat.allowAndStart')" :pending="busy" :error="permissionError" @confirm="acceptPermission" @close="() => { if (!busy) { permission = false; pending = null } }" />
     <ConfirmDialog v-if="dictationConsent" :open="true" :title="t('expertChat.dictate')" :description="t('expertChat.dictationPrivacy')" :confirm-label="t('expertChat.startDictation')" @confirm="allowDictation" @close="dictationConsent = false" />
     <ConfirmDialog v-if="deleteTarget" :open="true" :title="t('expertChat.deleteNamed', { title: conversationTitle(deleteTarget) })" :description="t('expertChat.deleteHelp')" :confirm-label="t('expertChat.delete')" :danger="true" :pending="busy" @confirm="removeConversation" @close="deleteTarget = null" />
@@ -767,15 +812,11 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .user-message::after { right: -.25rem; background: var(--accent-soft); border-top: 1px solid var(--border); border-right: 1px solid var(--border); }
 .assistant-message::before { left: -.25rem; background: var(--surface-raised); border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .message-author { font-size: .75rem; font-weight: 600; }
-.user-message p, .answer-text { white-space: pre-wrap; line-height: 1.7; margin-bottom: 0; }
+.user-message p { white-space: pre-wrap; line-height: 1.7; margin-bottom: 0; }
 .assistant-message { position: relative; min-width: 0; width: fit-content; max-width: min(calc(100% - 2.5rem), 46rem); border: 1px solid var(--border); border-radius: .3rem 1.1rem 1.1rem 1.1rem; background: var(--surface-raised); padding: .8rem 1rem; }
 .assistant-message > .answer-text { margin-top: .55rem; }
-.expert-finding { margin-top: 1.1rem; }
-.expert-finding h3, .answer-limitations h3 { font-size: .8rem; color: var(--muted-strong); margin: 0; }
-.expert-finding p { line-height: 1.65; margin: .35rem 0; white-space: pre-wrap; }
-.expert-finding details, .answer-limitations { font-size: .8rem; color: var(--muted-strong); line-height: 1.6; }
-.answer-limitations { border-inline-start: 2px solid var(--border); padding-inline-start: 1rem; margin-top: 1rem; }
-.legacy-follow-up p { white-space: pre-wrap; line-height: 1.6; margin: .65rem 0 0; }
+.expert-finding { margin-top: .65rem; line-height: 1.65; }
+.legacy-follow-up { margin-top: .65rem; }
 .follow-ups { --suggestion-ink: light-dark(color-mix(in srgb, var(--chart-series-budget) 65%, var(--ink)), var(--chart-series-budget)); display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .follow-ups button { min-width: 0; max-width: 100%; color: var(--suggestion-ink); border: 1px solid var(--suggestion-ink); border-radius: .5rem; background: color-mix(in srgb, var(--chart-series-budget) 8%, var(--surface-raised)); padding: .55rem .75rem; text-align: start; font: inherit; font-size: .875rem; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; }
 .follow-ups button:hover:not(:disabled) { background: color-mix(in srgb, var(--chart-series-budget) 15%, var(--surface-raised)); border-color: var(--suggestion-ink); }
@@ -812,6 +853,8 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .composer-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-icon :deep(svg) { display: block; flex: none; }
 .composer-icon.recording { color: var(--accent); background: var(--accent-soft); }
+.composer-stop { border: 1px solid color-mix(in srgb, var(--danger), transparent 40%); background: color-mix(in srgb, var(--danger), transparent 90%); color: var(--danger); }
+.composer-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--danger), transparent 82%); color: var(--danger); }
 .composer-icon:disabled { background: var(--surface-soft); color: var(--muted-strong); cursor: not-allowed; }
 .composer-status { grid-area: status; margin: 0; color: var(--muted-strong); font-size: .8rem; }
 .composer-message { margin: .5rem 0; }
@@ -844,7 +887,8 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
   .assistant-message { padding: .75rem .85rem; }
   .chat-composer { grid-template-columns: minmax(0, 1fr); grid-template-areas: "attachments" "input" "toolbar" "status"; padding: .35rem; gap: .2rem; }
   .chat-composer textarea { font-size: 1rem; }
-  .composer-toolbar { justify-content: space-between; }
+  .composer-toolbar { justify-content: space-between; flex-wrap: wrap; }
+  .composer-send { margin-inline-start: auto; }
   .composer-tools { gap: .15rem; }
   .composer-icon { flex-basis: 2.5rem; width: 2.5rem; height: 2.5rem; min-height: 2.5rem; }
   .composer-toolbar > .button { padding-inline: .65rem; }
