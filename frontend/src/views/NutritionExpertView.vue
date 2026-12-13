@@ -723,7 +723,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
             <div class="composer-tools">
               <input ref="fileInput" class="sr-only" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" multiple tabindex="-1" :aria-label="t('expertChat.attach')" @change="attachFiles" />
               <button class="button secondary icon-button composer-icon" type="button" :title="t('expertChat.fileHelp')" :aria-label="t('expertChat.attach')" :disabled="busy || uploading || !!active || !!submission || dictationDraftLocked" @click="fileInput?.click()"><PhPaperclip :size="20" aria-hidden="true" /></button>
-              <button v-if="dictation.recording.value || dictation.finishing.value" class="button secondary composer-stop" type="button" :disabled="dictation.finishing.value" @click="toggleDictation"><PhStop :size="18" aria-hidden="true" /><span>{{ t('expertChat.stopDictation') }}</span></button>
+              <button v-if="dictation.recording.value || dictation.finishing.value" class="button secondary icon-button composer-icon composer-stop" type="button" :aria-label="t('expertChat.stopDictation')" :title="t('expertChat.stopDictation')" :disabled="dictation.finishing.value" @click="toggleDictation"><PhStop :size="20" aria-hidden="true" /></button>
               <button v-else class="button secondary icon-button composer-icon" type="button" :aria-label="t('expertChat.dictate')" :title="dictation.available.value ? t('expertChat.dictate') : t('expertChat.dictationUnsupported')" :disabled="!dictation.available.value || busy || uploading || !!active || !!submission || endingDictationForSend" @click="toggleDictation"><PhMicrophone :size="20" aria-hidden="true" /></button>
             </div>
             <button v-if="active" class="button secondary" type="button" :aria-label="t('expertChat.cancel')" :disabled="busy" @click="cancel"><PhStop :size="18" aria-hidden="true" />{{ t('expertChat.cancel') }}</button>
@@ -832,7 +832,7 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
 .composer-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-icon :deep(svg) { display: block; flex: none; }
 .composer-icon.recording { color: var(--accent); background: var(--accent-soft); }
-.composer-stop { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; height: var(--control-height); min-height: var(--control-height); padding: 0 .5rem; border-color: color-mix(in srgb, var(--danger), transparent 40%); background: color-mix(in srgb, var(--danger), transparent 90%); color: var(--danger); white-space: nowrap; }
+.composer-stop { border: 1px solid color-mix(in srgb, var(--danger), transparent 40%); background: color-mix(in srgb, var(--danger), transparent 90%); color: var(--danger); }
 .composer-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--danger), transparent 82%); color: var(--danger); }
 .composer-icon:disabled { background: var(--surface-soft); color: var(--muted-strong); cursor: not-allowed; }
 .composer-status { grid-area: status; margin: 0; color: var(--muted-strong); font-size: .8rem; }
