@@ -142,6 +142,7 @@ def _plan_connection(
 
 def _queue_for_connection(
     db: Session, owner: User, connection, *, route_version: int | None = None, mode: str = "chat",
+    message: str = "Summarize my history",
 ):
     from app.ai.consents import AIConsentService
     from app.ai.consents_contracts import CONSENT_POLICY_VERSION, AIConsentPut, ConsentHistory
@@ -172,7 +173,7 @@ def _queue_for_connection(
     service = runs.ExpertRunService(db, owner=owner)
     service.put_conversation(conversation_id, ConversationPut(mode=mode))
     payload = RunPut(
-        kind=mode, message="Summarize my history", connection_id=connection.id,
+        kind=mode, message=message, connection_id=connection.id,
         connection_version=connection.configuration_version,
         preferences_version=preferences.configuration_version, consent_id=consent_id,
         routing_configuration_version=route_version,

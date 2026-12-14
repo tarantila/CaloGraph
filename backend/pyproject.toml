@@ -48,6 +48,9 @@ packages = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+markers = [
+  "live_provider: opt-in live-provider integration test using synthetic inputs only",
+]
 asyncio_mode = "auto"
 
 [tool.ruff]

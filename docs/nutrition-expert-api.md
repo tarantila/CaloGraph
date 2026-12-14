@@ -692,6 +692,47 @@ interpret the evidence correctly or make accurate claims in its prose. Human
 rubric review remains necessary for semantic quality. Live-provider evaluations
 remain separate, optional, credential-gated and synthetic-only.
 
+`tests/test_expert_live_evaluations.py` is the optional live counterpart. It
+runs exactly three synthetic cases through the durable run pipeline and one
+explicitly selected OpenAI API-key, Anthropic, or Gemini connection. Normal
+pytest and CI runs skip it before reading configuration or credential files.
+Enable it only with `CALOGRAPH_EXPERT_LIVE_OPT_IN=1` and explicit values for
+`CALOGRAPH_EXPERT_LIVE_PROVIDER`, `CALOGRAPH_EXPERT_LIVE_MODEL`,
+`CALOGRAPH_EXPERT_LIVE_CREDENTIAL_FILE`, and
+`CALOGRAPH_EXPERT_LIVE_REPORT_FILE`. The credential must be a dedicated,
+owner-only regular file; the report must be a new path and is created owner-only.
+The report contains validated answers to fixed synthetic inputs, expected facts,
+technical status and the human-review rubric. It does not automatically score
+semantic quality; every case remains marked `human_review_required`.
+
+Run this test only from a standalone `backend-development` Docker image with
+disposable in-memory test storage and an explicitly chosen ordinary egress
+network. Do not use the unchanged `backend-ci` service: its test-data network
+does not provide live-provider egress. Do not pass an application `.env` file
+or mount runtime secret directories. Mount only the selected credential file
+read-only and a private writable report directory, using the image's test
+process UID (for example `--user "$(id -u):$(id -g)"`) and make both paths
+owned and accessible only to that developer. Supply the four `CALOGRAPH_EXPERT_LIVE_*`
+configuration values as non-secret environment variables; never pass a key as
+an environment value or command-line argument. Build the image from the project
+root with `docker build --target backend-development -t calograph-backend-live-eval .`.
+The image contains the development test suite;
+invoke only this test, for example:
+
+```sh
+docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+  --network <explicit-egress-network> \
+  --mount type=bind,src=<credential-file>,dst=/run/live-evaluation/key,readonly \
+  --mount type=bind,src=<private-report-directory>,dst=/run/live-evaluation/report \
+  -e CALOGRAPH_EXPERT_LIVE_OPT_IN=1 \
+  -e CALOGRAPH_EXPERT_LIVE_PROVIDER=<openai_api-or-anthropic-or-gemini> \
+  -e CALOGRAPH_EXPERT_LIVE_MODEL=<explicit-model-id> \
+  -e CALOGRAPH_EXPERT_LIVE_CREDENTIAL_FILE=/run/live-evaluation/key \
+  -e CALOGRAPH_EXPERT_LIVE_REPORT_FILE=/run/live-evaluation/report/result.json \
+  calograph-backend-live-eval pytest -m live_provider tests/test_expert_live_evaluations.py
+```
+
 `tests/test_expert_native_evaluations.py` carries the same synthetic quality
 scenarios through real OpenAI API, Anthropic, eligible Gemini 3, and
 OpenAI-compatible LOCAL/GATEWAY tool transports. It verifies scripted native
