@@ -3,7 +3,7 @@
 name: calograph-dev
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-calograph}
@@ -375,7 +375,7 @@ services:
     profiles:
     - test
   postgres-ci:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     environment:
       POSTGRES_DB: calograph_test
       POSTGRES_USER: calograph_test
@@ -425,7 +425,7 @@ services:
     profiles:
     - test
   e2e-postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     environment:
       POSTGRES_DB: calograph_test
       POSTGRES_USER: calograph_test
@@ -648,7 +648,7 @@ services:
     profiles:
     - e2e
   verification-postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     environment:
       POSTGRES_DB: calograph_test
       POSTGRES_USER: calograph_test
@@ -816,7 +816,7 @@ services:
     profiles:
     - verification
   review-postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: calograph_analysis_v2_test
