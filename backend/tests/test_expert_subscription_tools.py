@@ -109,6 +109,7 @@ def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> Non
     assert_closed(schema)
     assert public == ExpertAnswer.model_json_schema()
     assert schema["properties"]["conversation_title"]["anyOf"]
+    assert schema["properties"]["presentation"]["enum"] == ["sections", "narrative"]
     assert schema["properties"]["suggested_messages"]["maxItems"] == 4
     assert schema["properties"]["suggested_messages"]["items"]["maxLength"] == 500
     assert "new responses must use an empty list" in schema["properties"]["follow_up"]["description"]
@@ -586,8 +587,18 @@ def test_prior_assistant_history_stays_well_formed_structured_json() -> None:
     assert len(encoded.encode("utf-8")) <= 7_800
 
 
+def test_answer_presentation_defaults_and_round_trips() -> None:
+    legacy = ExpertAnswer.model_validate({"text": "Historical answer"})
+    assert legacy.presentation == "sections"
+    answer = ExpertAnswer(text="Complete answer", presentation="narrative")
+    assert ExpertAnswer.model_validate_json(runs._history_answer(answer)) == answer
+    with pytest.raises(ValueError):
+        ExpertAnswer.model_validate({"text": "Answer", "presentation": "unknown"})
+
+
 def test_oversized_prior_answer_keeps_only_whole_structured_components() -> None:
     answer = ExpertAnswer(
+        presentation="narrative",
         text="Prior text.",
         findings=tuple(AnswerFinding(
             kind="guidance", text=f"Whole finding {index}." + "x" * 2_400, evidence_ids=(),
@@ -596,6 +607,7 @@ def test_oversized_prior_answer_keeps_only_whole_structured_components() -> None
     )
     encoded = runs._history_answer(answer)
     restored = ExpertAnswer.model_validate_json(encoded)
+    assert restored.presentation == "narrative"
     assert restored.text == answer.text
     assert 0 < len(restored.findings) < len(answer.findings)
     assert all(finding.text.endswith("x" * 2_400) for finding in restored.findings)

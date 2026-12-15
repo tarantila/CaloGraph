@@ -144,6 +144,7 @@ export type ExpertActiveRun = {
 }
 
 export type ExpertAnswer = {
+  presentation?: "sections" | "narrative"
   text: string
   findings?: ReadonlyArray<AnswerFinding>
   limitations?: ReadonlyArray<string>

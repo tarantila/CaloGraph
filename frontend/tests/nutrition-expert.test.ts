@@ -398,6 +398,27 @@ describe('Nutrition Expert chat', () => {
     expect(wrapper.text()).not.toContain('Supporting data')
     expect(writes()).toHaveLength(0)
   })
+  it('shows narrative text once while retaining separate qualifications and reply choices', async () => {
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    turns = [{
+      ...savedRun('narrative-run', { kind: 'chat', message: 'A question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }),
+      answer: {
+        presentation: 'narrative',
+        text: '**Protein** was recorded on three days. <script>unsafe</script>',
+        findings: [{ kind: 'observation', text: 'Three days contain protein entries.', evidence_ids: ['nutrition:day:2026-11-14'] }],
+        limitations: ['Coverage is incomplete.'],
+        follow_up: ['Which period matters to you?'],
+        suggested_messages: ['Please compare the weeks.'],
+      },
+    }]
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    expect(wrapper.get('.answer-text strong').text()).toBe('Protein')
+    expect(wrapper.text()).not.toContain('Three days contain protein entries.')
+    expect(wrapper.get('.expert-finding').text()).toBe('Coverage is incomplete.')
+    expect(wrapper.get('.legacy-follow-up').text()).toBe('Which period matters to you?')
+    expect(wrapper.get('.follow-ups button').text()).toBe('Please compare the weeks.')
+    expect(wrapper.find('script').exists()).toBe(false)
+  })
   it('renders safe readable Markdown tables and keeps malformed tables as text', async () => {
     conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
     turns = [{
