@@ -451,7 +451,10 @@ It is owner-scoped, CSRF-protected and compare-and-swap versioned. Enabling or
 changing the selected model requires ready stored subscription credentials and a
 successful metadata check from the last 24 hours that explicitly lists that model.
 Credential readiness reads metadata only; an expired ready grant may still be
-refreshable at dispatch. Disabling or clearing the selection does not require a
+refreshable at dispatch. Grant preparation briefly retries local user-operation
+lock contention before entering the credential store, with a bounded wait and
+attempt count. Exhaustion reports `credential_preparation_busy`. Credential
+refresh and provider requests are never retried by this admission mechanism. Disabling or clearing the selection does not require a
 catalog or usable credential. Configuration does not select a connection, create
 consent or grant permission to send health data.
 

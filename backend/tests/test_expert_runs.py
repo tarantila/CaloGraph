@@ -504,6 +504,191 @@ def test_legacy_subscription_dispatch_uses_rotated_owner_connection_grant_once(
     assert "synthetic-rotated-plan-access" not in json.dumps(stored.context)
 
 
+@pytest.mark.parametrize("routed", [False, True])
+def test_subscription_preparation_tolerates_shared_read_contention(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, routed: bool,
+) -> None:
+    import time
+    from contextlib import contextmanager
+
+    from app.services.user_operation_lock import shared_user_operation
+
+    connection = _plan_connection(db, user)
+    route_version = None
+    if routed:
+        route = AIRoutingService(db, owner=user).put(AIRoutingPut(
+            expected_configuration_version=0,
+            entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
+        ))
+        route_version = route.configuration_version
+    run_id = _queue_for_connection(db, user, connection, route_version=route_version)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    prepare = runs._prepare_subscription_grant
+    read_session = SessionLocal()
+    read_lock = shared_user_operation(read_session, user.id)
+    active_sessions = []
+    waits = []
+
+    @contextmanager
+    def tracked_session():
+        with SessionLocal() as session:
+            active_sessions.append(session)
+            try:
+                yield session
+            finally:
+                active_sessions.remove(session)
+
+    def prepare_with_reader(owner_id, connection_id):
+        read_lock.__enter__()
+        return prepare(owner_id, connection_id)
+
+    def release_reader(_delay):
+        assert not active_sessions
+        waits.append(True)
+        read_lock.__exit__(None, None, None)
+
+    monkeypatch.setattr(runs, "SessionLocal", tracked_session)
+    monkeypatch.setattr(runs, "_prepare_subscription_grant", prepare_with_reader)
+    monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=time.monotonic, sleep=release_reader))
+    sent = []
+    _mock_native_tool_loop(monkeypatch, lambda *_args, **_kwargs: sent.append(True) or _success())
+    try:
+        runs.execute_run(user.id, run_id)
+    finally:
+        read_session.close()
+    stored = db.get(ExpertRun, (user.id, run_id), populate_existing=True)
+    assert stored is not None and stored.state == "succeeded", stored.error_code if stored else None
+    assert waits == [True] and sent == [True]
+
+
+def test_subscription_preparation_busy_is_bounded_without_refresh_or_dispatch(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai import subscription_credentials
+    from app.services.user_operation_lock import shared_user_operation
+
+    connection = _plan_connection(db, user, expires_in=60)
+    run_id = _queue_for_connection(db, user, connection)
+    clock = [0.0]
+    waits = []
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+
+    def sleep(delay):
+        waits.append(delay)
+        clock[0] += delay
+
+    monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    monkeypatch.setattr(subscription_credentials, "refresh_tokens", lambda *_a: pytest.fail("unexpected refresh"))
+    monkeypatch.setattr(runs, "generate", lambda *_a, **_k: pytest.fail("unexpected dispatch"))
+    _mock_native_tool_loop(monkeypatch, lambda *_a, **_k: pytest.fail("unexpected dispatch"))
+    with SessionLocal() as reader, shared_user_operation(reader, user.id):
+        runs.execute_run(user.id, run_id)
+    stored = db.get(ExpertRun, (user.id, run_id), populate_existing=True)
+    assert stored is not None and stored.state == "failed"
+    assert stored.error_code == "credential_preparation_busy"
+    assert 0 < len(waits) < runs.SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS
+    assert clock[0] <= runs.SUBSCRIPTION_PREPARATION_MAX_WAIT
+
+
+@pytest.mark.parametrize("change", ["cancel", "configuration", "credential"])
+def test_subscription_preparation_rechecks_changes_during_wait(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    import time
+
+    from app.models import SubscriptionCredential
+    from app.services.user_operation_lock import shared_user_operation
+
+    connection = _plan_connection(db, user)
+    owner_id, connection_id = user.id, connection.id
+    run_id = _queue_for_connection(db, user, connection)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    reader = SessionLocal()
+    read_lock = shared_user_operation(reader, owner_id)
+    prepare = runs._prepare_subscription_grant
+    waits = []
+
+    def prepare_with_reader(*args):
+        read_lock.__enter__()
+        return prepare(*args)
+
+    def change_during_wait(_delay):
+        waits.append(True)
+        read_lock.__exit__(None, None, None)
+        with SessionLocal() as session:
+            owner = session.get(User, owner_id)
+            assert owner is not None
+            if change == "cancel":
+                runs.ExpertRunService(session, owner=owner).cancel(run_id)
+            elif change == "configuration":
+                with exclusive_user_lifecycle_operation(session, owner_id):
+                    current = session.get(AIProviderConnection, (owner_id, connection_id))
+                    assert current is not None
+                    current.configuration_version += 1
+                    session.commit()
+            else:
+                with exclusive_user_lifecycle_operation(session, owner_id):
+                    credential = session.get(SubscriptionCredential, (owner_id, connection_id))
+                    assert credential is not None
+                    credential.state, credential.encrypted_tokens, credential.expires_at = "disconnected", None, None
+                    credential.credential_version += 1
+                    session.commit()
+
+    monkeypatch.setattr(runs, "_prepare_subscription_grant", prepare_with_reader)
+    monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=time.monotonic, sleep=change_during_wait))
+    _mock_native_tool_loop(monkeypatch, lambda *_a, **_k: pytest.fail("unexpected dispatch"))
+    try:
+        runs.execute_run(owner_id, run_id)
+    finally:
+        reader.close()
+    stored = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    assert waits == [True]
+    assert stored is not None and stored.state == ("cancelled" if change == "cancel" else "failed")
+    assert stored.dispatched_at is None
+
+
+def test_subscription_preparation_cannot_use_another_owners_connection(db: Session, user: User) -> None:
+    from app.ai.generation import GenerationFailure
+
+    stranger = User(username="synthetic-other-owner", password_hash="synthetic-hash", timezone="UTC")
+    db.add(stranger)
+    db.commit()
+    connection = _plan_connection(db, stranger)
+    with pytest.raises(GenerationFailure) as error:
+        runs._prepare_subscription_grant(user.id, connection.id)
+    assert error.value.code == "credential_unavailable"
+
+
+def test_subscription_preparation_never_retries_busy_from_store_body(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.user_operation_lock import UserOperationBusy
+
+    connection = _plan_connection(db, user)
+    calls = []
+
+    def store_body(*_args, **_kwargs):
+        calls.append(True)
+        raise UserOperationBusy
+
+    monkeypatch.setattr(SubscriptionCredentialStore, "get_grant", store_body)
+    monkeypatch.setattr(runs, "time", SimpleNamespace(
+        monotonic=lambda: 0.0, sleep=lambda *_a: pytest.fail("unexpected retry"),
+    ))
+    with pytest.raises(UserOperationBusy):
+        runs._prepare_subscription_grant(user.id, connection.id)
+    assert calls == [True]
+
+
 def test_prepared_subscription_grant_is_rejected_if_credential_changes_before_dispatch(
     db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
