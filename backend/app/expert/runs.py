@@ -11,7 +11,7 @@ import hmac
 import json
 import time
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -86,6 +86,7 @@ from app.models import (
 )
 from app.services.credential_crypto import CredentialEncryptionError, decrypt_credential
 from app.services.user_operation_lock import (
+    UserOperationBusy,
     exclusive_user_lifecycle_operation,
     shared_user_operation,
 )
@@ -93,6 +94,8 @@ from app.services.user_operation_lock import (
 ACTIVE_STATES = ("queued", "running")
 MAX_CONTEXT_BYTES = 96 * 1024
 MAX_TOOL_SNAPSHOT_BYTES = 128 * 1024
+SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS = 8
+SUBSCRIPTION_PREPARATION_MAX_WAIT = 2.0
 
 
 def _now() -> datetime:
@@ -152,15 +155,33 @@ def _history_answer(answer: ExpertAnswer) -> str:
 def _prepare_subscription_grant(
     owner_id: UUID, connection_id: UUID,
 ) -> _PrivateSubscriptionGrant:
-    """Get/refresh one owner-bound grant without holding a shared operation lock."""
-    try:
-        with SessionLocal() as db:
-            owner = db.get(User, owner_id, populate_existing=True)
-            if owner is None or not owner.is_active:
-                raise GenerationFailure("authorization_changed")
-            return SubscriptionCredentialStore(db, owner=owner).get_grant(connection_id)
-    except SubscriptionCredentialProblem:
-        raise GenerationFailure("credential_unavailable") from None
+    """Get/refresh one owner-bound grant, retrying only lock admission."""
+    deadline = time.monotonic() + SUBSCRIPTION_PREPARATION_MAX_WAIT
+    for attempt in range(SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS):
+        if attempt and time.monotonic() >= deadline:
+            break
+        with SessionLocal() as db, ExitStack() as locks:
+            try:
+                locks.enter_context(exclusive_user_lifecycle_operation(db, owner_id))
+            except UserOperationBusy:
+                # The credential store has not been entered. Close the session
+                # before waiting, and acquire a fresh owner-bound lock next time.
+                pass
+            else:
+                owner = db.get(User, owner_id, populate_existing=True)
+                if owner is None or not owner.is_active:
+                    raise GenerationFailure("authorization_changed")
+                try:
+                    return SubscriptionCredentialStore(db, owner=owner).get_grant(
+                        connection_id, _operation_locked=True,
+                    )
+                except SubscriptionCredentialProblem:
+                    raise GenerationFailure("credential_unavailable") from None
+        remaining = deadline - time.monotonic()
+        if attempt + 1 >= SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS or remaining <= 0:
+            break
+        time.sleep(min(0.05 * (2 ** attempt), remaining))
+    raise GenerationFailure("credential_preparation_busy")
 
 
 def _grant_matches_current(
