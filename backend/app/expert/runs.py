@@ -1059,8 +1059,10 @@ establish deficit, effective historical budget or causation. Missing values rema
 Return ONLY the JSON object, without a Markdown fence. Text fields may use paragraphs, lists, bold
 or tables. Every observation/interpretation finding needs known context evidence_ids; guidance may
 use []. Set presentation to "narrative". Write the complete concise user-facing answer in text,
-including relevant qualifications and any clarifying question. Findings are internal evidence-grounded
-claims supporting the personal facts in text; they are not displayed separately. Set new answers'
+including relevant qualifications and any clarifying question. Every personal factual claim or number
+in text must have a corresponding evidence-grounded finding. Findings are internal supporting claims,
+not displayed separately. Leave findings empty only when text makes no personal factual claims.
+Set new answers'
 limitations to []. Keep historical activity-credit caveats when relevant. Answer the user's question,
 not an exhaustive domain report. If asked, explain
 source, dates or coverage briefly in plain language; never expose internal evidence IDs.

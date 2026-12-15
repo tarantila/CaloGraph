@@ -844,8 +844,11 @@ Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
 Evidence IDs remain available to the backend for validation and persistence.
 New responses use `presentation: narrative` and put the complete user-facing
-answer in `text`. Findings support its personal claims and are not displayed
-separately. The default `sections` presentation preserves the historical
+answer in `text`. Every personal factual claim or number must be supported by
+a corresponding evidence-grounded finding; findings are not displayed
+separately. This semantic correspondence remains a generation requirement,
+while the server validates finding structure and known evidence IDs.
+The default `sections` presentation preserves the historical
 display of findings. Separate limitations and follow-up text remain readable
 in both presentations. New answers should be concise and may use supported
 Markdown paragraphs, lists, emphasis, or tables inside their text fields. A
