@@ -1349,7 +1349,7 @@ def test_credential_echo_in_provider_title_rejects_response(db: Session, user: U
 def test_unknown_answer_evidence_ids_are_rejected(db: Session, user: User, monkeypatch: pytest.MonkeyPatch) -> None:
     _conversation_id, identifier, _payload = _queued(db, user)
     monkeypatch.setattr(runs, "ContextBuilder", lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()))
-    forged = json.dumps({"text": "Unsupported", "findings": [{
+    forged = json.dumps({"presentation": "narrative", "text": "Unsupported", "findings": [{
         "kind": "observation", "text": "Unknown evidence.", "evidence_ids": ["private:unknown"],
     }]})
     monkeypatch.setattr(runs, "generate", lambda *_args, **_kwargs: _success(forged))
@@ -1470,7 +1470,7 @@ def test_answer_json_duplicate_keys_preserve_last_value_behavior(
 def test_observation_without_evidence_is_rejected(db: Session, user: User, monkeypatch: pytest.MonkeyPatch) -> None:
     _conversation_id, identifier, _payload = _queued(db, user)
     monkeypatch.setattr(runs, "ContextBuilder", lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()))
-    ungrounded = json.dumps({"text": "Unsupported", "findings": [{
+    ungrounded = json.dumps({"presentation": "narrative", "text": "Unsupported", "findings": [{
         "kind": "observation", "text": "An ungrounded observation.", "evidence_ids": [],
     }]})
     calls = []

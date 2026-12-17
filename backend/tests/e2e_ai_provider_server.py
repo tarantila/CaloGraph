@@ -78,15 +78,16 @@ class Handler(BaseHTTPRequestHandler):
         if messages and messages[-1].get("content") == "synthetic-cancel":
             sleep(3)
         answer = {
-            "text": "Synthetische Testantwort zur Ernährung.\n\n| Bereich | Darstellung |\n| --- | --- |\n| Antwort | Lesbare Tabelle |",
+            "presentation": "narrative",
+            "text": "Synthetische Testantwort zur Ernährung. Die Tabelle ist lesbar.\n\n| Bereich | Darstellung |\n| --- | --- |\n| Antwort | Lesbare Tabelle |",
             "conversation_title": "Ballaststoffzufuhr",
             "findings": [{
                 "kind": "guidance",
-                "text": "Dieser synthetische Hinweis prüft die Darstellung eines Befunds.",
+                "text": "Der synthetische Tabelleninhalt kann gelesen werden.",
                 "evidence_ids": [],
             }],
-            "limitations": ["Synthetischer Test ohne Ernährungsbewertung."],
-            "follow_up": ["Was ist dein Ziel?"],
+            "limitations": [],
+            "follow_up": [],
             "suggested_messages": ["Ich möchte mein Gewicht halten."],
         }
         body = json.dumps({"choices": [{

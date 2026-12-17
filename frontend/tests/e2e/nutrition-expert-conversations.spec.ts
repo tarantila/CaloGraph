@@ -250,12 +250,9 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.getByRole('dialog').getByRole('button', { name: 'Freigeben und starten', exact: true }).click()
   await expect(page.locator('.answer-text')).toContainText('Synthetische Testantwort zur Ernährung.')
   await expect(page.locator('.assistant-table th')).toHaveText(['Bereich', 'Darstellung'])
-  await expect(page.locator('.expert-finding')).toContainText([
-    'Dieser synthetische Hinweis prüft die Darstellung eines Befunds.',
-    'Synthetischer Test ohne Ernährungsbewertung.',
-  ])
+  await expect(page.locator('.expert-finding')).toHaveCount(0)
   await expect(page.locator('.assistant-message details, .answer-limitations, .assistant-message h3')).toHaveCount(0)
-  await expect(page.locator('.legacy-follow-up')).toHaveText('Was ist dein Ziel?')
+  await expect(page.locator('.legacy-follow-up')).toHaveCount(0)
   await expect(page.locator('.follow-ups button')).toHaveText(['Ich möchte mein Gewicht halten.'])
   await expect(page.locator('.conversation-header h2')).toHaveText('Ballaststoffzufuhr')
   expect(runRequests).toHaveLength(1)

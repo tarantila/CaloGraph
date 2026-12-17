@@ -842,14 +842,19 @@ transport does not establish support across OpenAI-compatible implementations or
 models.
 Final responses must match the closed `ExpertAnswer` schema and reference known
 context, document or run-local tool evidence for findings.
-Evidence IDs remain available to the backend for validation and persistence;
-the chat presents findings as ordinary prose rather than exposing evidence
-widgets or internal IDs. New answers should be concise and may use supported
+Evidence IDs remain available to the backend for validation and persistence.
+New responses use `presentation: narrative` and put the complete user-facing
+answer in `text`. Every personal factual claim or number must be supported by
+a corresponding evidence-grounded finding; findings are not displayed
+separately. This semantic correspondence remains a generation requirement,
+while the server validates finding structure and known evidence IDs.
+The default `sections` presentation preserves the historical
+display of findings. Separate limitations and follow-up text remain readable
+in both presentations. New answers should be concise and may use supported
 Markdown paragraphs, lists, emphasis, or tables inside their text fields. A
 material qualification belongs beside the affected claim; source, date-range,
-and coverage details can be explained in plain language when asked. These
-presentation and prompt conventions do not change the answer schema or evidence
-requirements.
+and coverage details can be explained in plain language when asked. Evidence
+requirements apply to both presentations.
 The legacy `follow_up` answer field remains readable for stored history and is
 shown as ordinary assistant text. New responses leave it empty. Optional
 `suggested_messages` (up to four user-worded messages of at most 500 characters)

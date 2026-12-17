@@ -142,6 +142,13 @@ class AnswerFinding(ExpertContract):
 
 
 class ExpertAnswer(ExpertContract):
+    presentation: Literal["sections", "narrative"] = Field(
+        default="sections",
+        description=(
+            "Use narrative for new answers with complete user-facing text. "
+            "Sections retains the legacy display of findings."
+        ),
+    )
     text: str = Field(min_length=1, max_length=4000, repr=False)
     findings: tuple[AnswerFinding, ...] = Field(default=(), max_length=8, repr=False)
     limitations: tuple[str, ...] = Field(default=(), max_length=8)
