@@ -480,7 +480,7 @@ describe('Nutrition Expert chat', () => {
       { ...savedRun('unknown-failure', { kind: 'chat', message: 'Synthetic unknown failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'provider-secret-synthetic', answer: null },
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
-    expect(wrapper.text()).toContain('The request could not be processed because its format was invalid.')
+    expect(wrapper.text()).toContain('The request could not be processed.')
     expect(wrapper.text()).toContain('The request could not be completed. There is no automatic retry.')
     expect(wrapper.text()).not.toContain('provider-secret-synthetic')
     expect(wrapper.findAll('.run-failure-reason')).toHaveLength(1)

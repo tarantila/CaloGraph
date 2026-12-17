@@ -274,7 +274,7 @@ const de = {
     evidence: 'Datengrundlage', limitations: 'Grenzen der Einschätzung', table: 'Antworttabelle',
     findings: { observation: 'Beobachtung', interpretation: 'Einordnung', guidance: 'Möglicher nächster Schritt' },
     failures: {
-      invalidRequest: 'Die Anfrage konnte wegen eines Formatfehlers nicht verarbeitet werden.',
+      invalidRequest: 'Die Anfrage konnte nicht verarbeitet werden.',
       invalidResponse: 'Der Anbieter hat keine verwendbare Antwort zurückgegeben.',
       outputLimit: 'Der Anbieter hat die Antwort vorzeitig beendet.',
       timeout: 'Der Anbieter hat nicht rechtzeitig geantwortet.',

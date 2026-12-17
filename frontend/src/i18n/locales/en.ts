@@ -270,7 +270,7 @@ const en = {
     evidence: 'Supporting data', limitations: 'Assessment limitations', table: 'Answer table',
     findings: { observation: 'Observation', interpretation: 'Interpretation', guidance: 'Possible next step' },
     failures: {
-      invalidRequest: 'The request could not be processed because its format was invalid.',
+      invalidRequest: 'The request could not be processed.',
       invalidResponse: 'The provider did not return a usable answer.',
       outputLimit: 'The provider stopped before completing the answer.',
       timeout: 'The provider took too long to respond.',
