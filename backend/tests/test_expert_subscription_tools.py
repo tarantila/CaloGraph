@@ -67,7 +67,7 @@ from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.tools import ToolSuccess
 from app.models import AIProviderConnection, ExpertRun, SubscriptionCredential, User
 from tests.test_ai_connections import KEY
-from tests.test_ai_subscription_tools import _grant
+from tests.test_ai_subscription_tools import _grant, _stream
 from tests.test_expert_runs import _context, _plan_connection, _queue_for_connection, _success
 
 
@@ -113,6 +113,84 @@ def test_response_schema_is_private_strict_copy_of_public_answer_schema() -> Non
     assert schema["properties"]["suggested_messages"]["maxItems"] == 4
     assert schema["properties"]["suggested_messages"]["items"]["maxLength"] == 500
     assert "new responses must use an empty list" in schema["properties"]["follow_up"]["description"]
+
+
+@pytest.mark.parametrize("mode", ["chat", "analysis"])
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("prior_analysis", [False, True])
+def test_assembled_subscription_request_reaches_transport_once(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, mode: str, native: bool,
+    prior_analysis: bool,
+) -> None:
+    import app.ai.subscription_generation as one_shot_adapter
+
+    domains = ("nutrition", "targets", "weight", "activity", "profile", "health_context") if native else ("profile",)
+    ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
+        data_domains=domains, include_meal_names=native,
+    ))
+    user.language = "de"
+    db.commit()
+    plan = _plan_connection(db, user)
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context(evidence_ids=())),
+    )
+    sent: list[dict[str, object]] = []
+    lengths: list[int] = []
+    original_turn = subscription_adapter.generate_subscription_turn
+    original_generate = runs.generate
+
+    def native_turn(grant, turn_request, timeout):
+        lengths.append(len(turn_request.request.system_instruction))
+        return original_turn(grant, turn_request, timeout)
+
+    def one_shot(*args, **kwargs):
+        lengths.append(len(kwargs["request"].system_instruction))
+        return original_generate(*args, **kwargs)
+
+    @contextmanager
+    def fetch(_token, _workspace, body, *, timeout_seconds):
+        assert 1 <= timeout_seconds <= 60
+        sent.append(json.loads(body))
+        answer = json.dumps({"presentation": "narrative", "text": "Synthetic answer.", "findings": []})
+        yield _stream([{
+            "id": "synthetic-final", "type": "message", "role": "assistant", "status": "completed",
+            "phase": "final_answer", "content": [{"type": "output_text", "text": answer}],
+        }])
+
+    monkeypatch.setattr(expert_tools, "generate_subscription_turn", native_turn)
+    monkeypatch.setattr(runs, "generate", one_shot)
+    monkeypatch.setattr(subscription_adapter, "fetch_chatgpt_subscription_events", fetch)
+    monkeypatch.setattr(one_shot_adapter, "fetch_chatgpt_subscription_events", fetch)
+    if prior_analysis:
+        prior_id = _queue_for_connection(db, user, plan, mode="analysis")
+        runs.execute_run(user.id, prior_id)
+        prior = runs.ExpertRunService(db, owner=user).get_run(prior_id)
+        assert prior.state == "succeeded", prior.error_code
+        sent.clear()
+        lengths.clear()
+    run_id = _queue_for_connection(
+        db, user, plan, mode=mode, message="Sag mal was zum Wochenvergleich der letzten Wochen",
+    )
+    runs.execute_run(user.id, run_id)
+    outcome = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert len(sent) == 1, (lengths, outcome.error_code)
+    assert len(lengths) == 1 and lengths[0] <= (6_500 if native else 7_900)
+    assert outcome.state == "succeeded", outcome.error_code
+    instruction = sent[0]["instructions"]
+    assert f'"generate_conversation_title": {str(mode == "chat").lower()}' in instruction
+    if prior_analysis:
+        assert '"previous_check_in_coverage_end": "2026-01-02"' in instruction
+    else:
+        assert '"previous_check_in_coverage_end": null' in instruction
+    schema = sent[0]["text"]["format"]["schema"]
+    assert schema["properties"]["presentation"]["enum"] == ["sections", "narrative"]
+    assert schema["additionalProperties"] is False
+    if native:
+        assert "get_meal_evidence" in {tool["name"] for tool in sent[0]["tools"]}
+        assert "actual" in schema["$defs"]["AnswerFinding"]["properties"]["evidence_ids"]["description"]
+    else:
+        assert sent[0]["tools"] == []
 
 
 @pytest.mark.parametrize("fallback", [False, True])
