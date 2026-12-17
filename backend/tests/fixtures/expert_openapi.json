@@ -5798,6 +5798,16 @@
           "title": "Limitations",
           "type": "array"
         },
+        "presentation": {
+          "default": "sections",
+          "description": "Use narrative for new answers with complete user-facing text. Sections retains the legacy display of findings.",
+          "enum": [
+            "sections",
+            "narrative"
+          ],
+          "title": "Presentation",
+          "type": "string"
+        },
         "suggested_messages": {
           "default": [],
           "description": "Optional user-worded reply choices or questions for the user to edit and send. Return an empty list when none help; never echo an assistant question verbatim or invent personal details, unknown values, or health claims.",
