@@ -96,6 +96,8 @@ MAX_CONTEXT_BYTES = 96 * 1024
 MAX_TOOL_SNAPSHOT_BYTES = 128 * 1024
 SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS = 8
 SUBSCRIPTION_PREPARATION_MAX_WAIT = 2.0
+FAILURE_FINALIZATION_MAX_ATTEMPTS = 8
+FAILURE_FINALIZATION_MAX_WAIT = 2.0
 
 
 def _now() -> datetime:
@@ -978,34 +980,49 @@ class ExpertRunService:
 
 def _failure(owner_id: UUID, run_id: UUID, code: str) -> None:
     try:
-        with SessionLocal() as db, shared_user_operation(db, owner_id):
-            row = db.scalar(
-                select(ExpertRun)
-                .where(ExpertRun.user_id == owner_id, ExpertRun.id == run_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if row and row.state in ACTIVE_STATES:
-                row.state, row.error_code, row.finished_at = "failed", code, _now()
-                db.execute(
-                    update(ExpertRunProviderAttempt)
-                    .where(
-                        ExpertRunProviderAttempt.user_id == owner_id,
-                        ExpertRunProviderAttempt.run_id == run_id,
-                        ExpertRunProviderAttempt.state == "dispatching",
+        deadline = time.monotonic() + FAILURE_FINALIZATION_MAX_WAIT
+        for attempt in range(FAILURE_FINALIZATION_MAX_ATTEMPTS):
+            if attempt and time.monotonic() >= deadline:
+                break
+            with SessionLocal() as db, ExitStack() as locks:
+                try:
+                    locks.enter_context(shared_user_operation(db, owner_id))
+                except UserOperationBusy:
+                    # Only retry admission. No failure transaction has started.
+                    pass
+                else:
+                    row = db.scalar(
+                        select(ExpertRun)
+                        .where(ExpertRun.user_id == owner_id, ExpertRun.id == run_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
                     )
-                    .values(state="failed", error_code=code, finished_at=_now())
-                )
-                db.execute(
-                    update(ExpertRunProviderAttempt)
-                    .where(
-                        ExpertRunProviderAttempt.user_id == owner_id,
-                        ExpertRunProviderAttempt.run_id == run_id,
-                        ExpertRunProviderAttempt.state == "pending",
-                    )
-                    .values(state="skipped", error_code="run_failed", finished_at=_now())
-                )
-                db.commit()
+                    if row and row.state in ACTIVE_STATES:
+                        row.state, row.error_code, row.finished_at = "failed", code, _now()
+                        db.execute(
+                            update(ExpertRunProviderAttempt)
+                            .where(
+                                ExpertRunProviderAttempt.user_id == owner_id,
+                                ExpertRunProviderAttempt.run_id == run_id,
+                                ExpertRunProviderAttempt.state == "dispatching",
+                            )
+                            .values(state="failed", error_code=code, finished_at=_now())
+                        )
+                        db.execute(
+                            update(ExpertRunProviderAttempt)
+                            .where(
+                                ExpertRunProviderAttempt.user_id == owner_id,
+                                ExpertRunProviderAttempt.run_id == run_id,
+                                ExpertRunProviderAttempt.state == "pending",
+                            )
+                            .values(state="skipped", error_code="run_failed", finished_at=_now())
+                        )
+                        db.commit()
+                    return
+            remaining = deadline - time.monotonic()
+            if attempt + 1 >= FAILURE_FINALIZATION_MAX_ATTEMPTS or remaining <= 0:
+                break
+            time.sleep(min(0.05 * (2 ** attempt), remaining))
     except Exception:
         # Account deletion/deactivation wins. No background exception payload
         # may leak; an unresolved claim is later marked interrupted, not resent.
