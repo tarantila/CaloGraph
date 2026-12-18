@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import time
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 import app.api.expert_runs as expert_runs_api
@@ -114,6 +116,50 @@ def _queued(db: Session, owner: User, *, mode: str = "chat") -> tuple[object, Ru
     result, created = runs.ExpertRunService(db, owner=owner).put_run(conversation_id, identifier, payload)
     assert created and result.state == "queued"
     return (conversation_id, identifier, payload)
+
+
+def _queued_with_fallback(db: Session, owner: User) -> UUID:
+    conversation_id, payload, primary = _prepare(db, owner)
+    backup_id = uuid4()
+    backup, _ = ProviderConnectionService(db, owner=owner).put(
+        backup_id,
+        ProviderConnectionPut(
+            label="Synthetic backup", provider_kind="gemini", model_id="backup-model",
+            enabled=True, api_key=KEY,
+        ),
+    )
+    preferences = ExpertPreferencesService(db, owner=owner).get()
+    AIConsentService(db, owner=owner).put(uuid4(), AIConsentPut(
+        connection_id=backup_id, configuration_version=backup.configuration_version,
+        purpose="nutrition_chat", data_domains=preferences.data_domains,
+        include_meal_names=preferences.include_meal_names,
+        history=ConsentHistory(mode="all_available", start=None, end=None),
+        policy_version=CONSENT_POLICY_VERSION,
+    ))
+    routing = AIRoutingService(db, owner=owner).put(AIRoutingPut(
+        expected_configuration_version=0,
+        entries=(
+            AIRoutingEntryPut(connection_id=primary.id, enabled=True),
+            AIRoutingEntryPut(connection_id=backup_id, enabled=True),
+        ),
+    ))
+    run_id = uuid4()
+    runs.ExpertRunService(db, owner=owner).put_run(
+        conversation_id, run_id,
+        payload.model_copy(update={"routing_configuration_version": routing.configuration_version}),
+    )
+    return run_id
+
+
+def _running_with_fallback(db: Session, owner: User) -> UUID:
+    run_id = _queued_with_fallback(db, owner)
+    run = db.get(ExpertRun, (owner.id, run_id))
+    attempt = db.get(ExpertRunProviderAttempt, (owner.id, run_id, 0))
+    assert run is not None and attempt is not None
+    run.state, run.claimed_at, run.dispatched_at = "running", datetime.now(UTC), datetime.now(UTC)
+    attempt.state, attempt.dispatched_at = "dispatching", datetime.now(UTC)
+    db.commit()
+    return run_id
 
 
 def _plan_connection(
@@ -451,6 +497,237 @@ def test_execute_run_dispatches_after_context_transaction_closes(db: Session, us
     result = runs.ExpertRunService(db, owner=user).get_run(identifier)
     assert result.state == "succeeded" and result.answer is not None
     assert result.coverage_end == date(2026, 1, 2)
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_failure_finalizes_after_transient_exclusive_owner_operation(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, routed: bool,
+) -> None:
+    if routed:
+        run_id = _queued_with_fallback(db, user)
+    else:
+        _conversation_id, run_id, _payload = _queued(db, user)
+    owner_id = user.id
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    calls = []
+    waits = []
+    active_sessions = []
+
+    @contextmanager
+    def tracked_session():
+        with SessionLocal() as session:
+            active_sessions.append(session)
+            try:
+                yield session
+            finally:
+                active_sessions.remove(session)
+
+    with ExitStack() as held:
+        def generate(*_args, **_kwargs):
+            calls.append(True)
+            session = held.enter_context(SessionLocal())
+            held.enter_context(exclusive_user_lifecycle_operation(session, owner_id))
+            if routed:
+                # An unexpected provider exception reaches the outer failure handler.
+                raise RuntimeError("synthetic provider failure")
+            raise runs.GenerationFailure("provider_unavailable")
+
+        def release_owner_lock(delay):
+            assert not active_sessions
+            waits.append(delay)
+            held.close()
+            # No shared operation lock survives the admission attempt.
+            with SessionLocal() as session, exclusive_user_lifecycle_operation(session, owner_id):
+                pass
+
+        monkeypatch.setattr(runs, "generate", generate)
+        monkeypatch.setattr(runs, "SessionLocal", tracked_session)
+        monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=time.monotonic, sleep=release_owner_lock))
+        runs.execute_run(owner_id, run_id)
+
+    stored = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    attempts = list(db.scalars(select(ExpertRunProviderAttempt).where(
+        ExpertRunProviderAttempt.user_id == owner_id, ExpertRunProviderAttempt.run_id == run_id,
+    ).order_by(ExpertRunProviderAttempt.position).execution_options(populate_existing=True)))
+    assert stored is not None and stored.state == "failed"
+    code = "context_or_response_invalid" if routed else "provider_unavailable"
+    assert stored.error_code == code and stored.finished_at is not None
+    assert [(attempt.state, attempt.error_code) for attempt in attempts] == (
+        [("failed", code), ("skipped", "run_failed")] if routed else []
+    )
+    assert all(attempt.finished_at is not None for attempt in attempts)
+    assert calls == [True] and len(waits) == 1
+
+
+@pytest.mark.parametrize("advance_clock", [False, True])
+def test_failure_lock_admission_is_bounded_and_closes_sessions(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, advance_clock: bool,
+) -> None:
+    run_id = _running_with_fallback(db, user)
+    owner_id = user.id
+    clock = [0.0]
+    sessions = []
+    active_sessions = []
+    waits = []
+
+    @contextmanager
+    def tracked_session():
+        with SessionLocal() as session:
+            sessions.append(session)
+            active_sessions.append(session)
+            try:
+                yield session
+            finally:
+                active_sessions.remove(session)
+
+    def sleep(delay):
+        assert not active_sessions and not sessions[-1].in_transaction()
+        waits.append(delay)
+        if advance_clock:
+            clock[0] += delay
+
+    monkeypatch.setattr(runs, "SessionLocal", tracked_session)
+    monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    with SessionLocal() as blocker, exclusive_user_lifecycle_operation(blocker, owner_id):
+        runs._failure(owner_id, run_id, "provider_unavailable")
+
+    assert 1 < len(sessions) <= runs.FAILURE_FINALIZATION_MAX_ATTEMPTS
+    assert len({id(session) for session in sessions}) == len(sessions)
+    assert all(not session.in_transaction() for session in sessions)
+    if not advance_clock:
+        assert len(sessions) == runs.FAILURE_FINALIZATION_MAX_ATTEMPTS
+        assert len(waits) == len(sessions) - 1
+    else:
+        assert len(waits) == len(sessions)
+        assert sum(waits) <= runs.FAILURE_FINALIZATION_MAX_WAIT + 1e-9
+        assert clock[0] == pytest.approx(runs.FAILURE_FINALIZATION_MAX_WAIT)
+    stored = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    attempt = db.get(ExpertRunProviderAttempt, (owner_id, run_id, 0), populate_existing=True)
+    assert stored is not None and stored.state == "running"
+    assert attempt is not None and attempt.state == "dispatching"
+
+
+@pytest.mark.parametrize("change", ["cancel", "complete", "deactivate", "delete"])
+def test_failure_rechecks_run_and_account_after_lock_wait(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    run_id = _running_with_fallback(db, user)
+    owner_id = user.id
+    waits = []
+    with ExitStack() as held:
+        blocker = held.enter_context(SessionLocal())
+        held.enter_context(exclusive_user_lifecycle_operation(blocker, owner_id))
+
+        def change_during_wait(_delay):
+            held.close()
+            with SessionLocal() as session:
+                owner = session.get(User, owner_id)
+                assert owner is not None
+                if change == "cancel":
+                    runs.ExpertRunService(session, owner=owner).cancel(run_id)
+                else:
+                    with exclusive_user_lifecycle_operation(session, owner_id):
+                        if change == "complete":
+                            run = session.get(ExpertRun, (owner_id, run_id))
+                            attempt = session.get(ExpertRunProviderAttempt, (owner_id, run_id, 0))
+                            assert run is not None and attempt is not None
+                            run.state, run.finished_at = "succeeded", datetime.now(UTC)
+                            attempt.state, attempt.finished_at = "succeeded", datetime.now(UTC)
+                        elif change == "deactivate":
+                            owner.is_active, owner.deactivated_at = False, datetime.now(UTC)
+                        else:
+                            session.execute(delete(User).where(User.id == owner_id))
+                        session.commit()
+            waits.append(True)
+
+        monkeypatch.setattr(
+            runs, "time", SimpleNamespace(monotonic=time.monotonic, sleep=change_during_wait),
+        )
+        runs._failure(owner_id, run_id, "provider_unavailable")
+
+    assert waits == [True]
+    stored = db.scalar(select(ExpertRun).where(
+        ExpertRun.user_id == owner_id, ExpertRun.id == run_id,
+    ).execution_options(populate_existing=True))
+    if change == "delete":
+        assert stored is None
+        return
+    assert stored is not None
+    assert stored.state == {
+        "cancel": "cancelled", "complete": "succeeded", "deactivate": "running",
+    }[change]
+    assert stored.error_code is None
+    attempt = db.get(ExpertRunProviderAttempt, (owner_id, run_id, 0), populate_existing=True)
+    assert attempt is not None
+    assert attempt.state == {
+        "cancel": "interrupted", "complete": "succeeded", "deactivate": "dispatching",
+    }[change]
+
+
+@pytest.mark.parametrize("failure_at", ["body", "commit"])
+def test_failure_never_retries_busy_after_admission(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, failure_at: str,
+) -> None:
+    from app.services.user_operation_lock import UserOperationBusy
+
+    run_id = _running_with_fallback(db, user)
+    owner_id = user.id
+    calls = []
+
+    @contextmanager
+    def failing_session():
+        with SessionLocal() as session:
+            calls.append(session)
+            if failure_at == "body":
+                scalar = session.scalar
+
+                def fail_run_query(statement, *args, **kwargs):
+                    if statement.column_descriptions[0].get("entity") is ExpertRun:
+                        raise UserOperationBusy
+                    return scalar(statement, *args, **kwargs)
+
+                monkeypatch.setattr(session, "scalar", fail_run_query)
+            else:
+                commit = session.commit
+
+                def fail_after_commit():
+                    commit()
+                    raise UserOperationBusy
+
+                monkeypatch.setattr(session, "commit", fail_after_commit)
+            yield session
+
+    monkeypatch.setattr(runs, "SessionLocal", failing_session)
+    monkeypatch.setattr(runs, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=lambda _delay: pytest.fail("unexpected retry"),
+    ))
+    runs._failure(owner_id, run_id, "provider_unavailable")
+    assert len(calls) == 1
+    stored = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    attempt = db.get(ExpertRunProviderAttempt, (owner_id, run_id, 0), populate_existing=True)
+    assert stored is not None and attempt is not None
+    assert stored.state == ("running" if failure_at == "body" else "failed")
+    assert attempt.state == ("dispatching" if failure_at == "body" else "failed")
+
+
+def test_failure_cannot_finalize_another_owners_run(db: Session, user: User) -> None:
+    _conversation_id, run_id, _payload = _queued(db, user)
+    owner_id = user.id
+    stranger = User(username="synthetic-failure-owner", password_hash="synthetic-hash", timezone="UTC")
+    db.add(stranger)
+    db.commit()
+    stranger_id = stranger.id
+    conversation_id, payload, _connection = _prepare(db, stranger)
+    runs.ExpertRunService(db, owner=stranger).put_run(conversation_id, run_id, payload)
+
+    runs._failure(owner_id, run_id, "provider_unavailable")
+    own = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    other = db.get(ExpertRun, (stranger_id, run_id), populate_existing=True)
+    assert own is not None and own.state == "failed"
+    assert other is not None and other.state == "queued" and other.error_code is None
 
 
 @pytest.mark.parametrize("mode", ["chat", "analysis"])
