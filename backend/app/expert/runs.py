@@ -94,6 +94,8 @@ from app.services.user_operation_lock import (
 ACTIVE_STATES = ("queued", "running")
 MAX_CONTEXT_BYTES = 96 * 1024
 MAX_TOOL_SNAPSHOT_BYTES = 128 * 1024
+MAX_HISTORY_BYTES = 48 * 1024
+MAX_HISTORY_MESSAGE_CHARS = 8_000
 SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS = 8
 SUBSCRIPTION_PREPARATION_MAX_WAIT = 2.0
 FAILURE_FINALIZATION_MAX_ATTEMPTS = 8
@@ -133,24 +135,37 @@ def _expert_response_schema() -> dict[str, Any]:
     return cast(dict[str, Any], schema)
 
 
-def _history_answer(answer: ExpertAnswer) -> str:
-    """Keep prior assistant context as valid structured JSON within its bound."""
+def _history_answer(answer: ExpertAnswer, *, max_bytes: int = MAX_HISTORY_BYTES) -> str:
+    """Keep complete prior text, adding whole structured components when they fit."""
     def encode(value: ExpertAnswer) -> str:
         return json.dumps(value.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"))
 
-    if len(encode(answer).encode("utf-8")) <= 7_800:
-        return encode(answer)
+    def fits(text: str) -> bool:
+        return len(text) <= MAX_HISTORY_MESSAGE_CHARS and len(text.encode("utf-8")) <= max_bytes
+
+    full = encode(answer)
+    if fits(full):
+        return full
     compact = ExpertAnswer(
         presentation=answer.presentation, text=answer.text, findings=(), limitations=(),
         follow_up=(), conversation_title=None,
     )
-    if len(encode(compact).encode("utf-8")) > 7_800:
-        return ""
-    # Add only whole findings; each candidate is serialized afresh, never cut mid-JSON.
+    if not fits(encode(compact)):
+        # JSON escaping or overhead can exceed the remaining budget. Plain text
+        # still carries the complete historical answer when it fits.
+        return answer.text if fits(answer.text) else ""
+    # Keep whole components and never cut a serialized answer mid-JSON.
     for finding in answer.findings:
         candidate = compact.model_copy(update={"findings": (*compact.findings, finding)})
-        if len(encode(candidate).encode("utf-8")) > 7_800:
-            break
+        if fits(encode(candidate)):
+            compact = candidate
+    for field in ("limitations", "follow_up", "suggested_messages"):
+        for value in getattr(answer, field):
+            candidate = compact.model_copy(update={field: (*getattr(compact, field), value)})
+            if fits(encode(candidate)):
+                compact = candidate
+    candidate = compact.model_copy(update={"conversation_title": answer.conversation_title})
+    if fits(encode(candidate)):
         compact = candidate
     return encode(compact)
 
@@ -1242,27 +1257,26 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         ExpertRun.connection_id == row.connection_id,
                         ExpertRun.connection_version == row.connection_version,
                     )
-                    .order_by(ExpertRun.created_at.desc())
+                    .order_by(ExpertRun.created_at.desc(), ExpertRun.id.desc())
                     .limit(4)
                 )
             )
-            history_messages: list[AIMessage] = []
+            history_pairs: list[tuple[AIMessage, AIMessage]] = []
             history_bytes = 0
-            for old in reversed(history):
+            for old in history:
                 answer = ExpertAnswer.model_validate(old.answer)
-                text = _history_answer(answer)
+                user_bytes = len(old.message.encode("utf-8"))
+                text = _history_answer(answer, max_bytes=MAX_HISTORY_BYTES - history_bytes - user_bytes)
                 if not text:
-                    continue
-                size = len(old.message.encode()) + len(text.encode())
-                if history_bytes + size > 48 * 1024:
-                    continue
-                history_bytes += size
-                history_messages.extend(
-                    [
+                    break
+                history_bytes += user_bytes + len(text.encode("utf-8"))
+                history_pairs.append(
+                    (
                         AIMessage(role="user", content=old.message),
                         AIMessage(role="assistant", content=text),
-                    ]
+                    )
                 )
+            history_messages = [message for pair in reversed(history_pairs) for message in pair]
             media = AttachmentService(db, owner=owner).generation_media(
                 row.conversation_id, payload.attachment_ids,
             )

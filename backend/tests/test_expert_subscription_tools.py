@@ -689,7 +689,7 @@ def test_oversized_prior_answer_keeps_only_whole_structured_components() -> None
     assert restored.text == answer.text
     assert 0 < len(restored.findings) < len(answer.findings)
     assert all(finding.text.endswith("x" * 2_400) for finding in restored.findings)
-    assert restored.limitations == ()
+    assert restored.limitations == answer.limitations
 
 
 def _page() -> NutritionDaysPage:
