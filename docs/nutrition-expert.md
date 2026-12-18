@@ -88,6 +88,14 @@ response. A failed, interrupted, or cancelled message can be
 reused as a draft; review it and explicitly send it again. CaloGraph does not
 silently repeat that request.
 
+Saved conversations and the context sent with a new request are different:
+the provider receives up to four recent successful exchanges that still match
+the current provider and data configuration, within the request-size budget.
+Older messages remain visible in CaloGraph, but the provider may need you to
+repeat an earlier detail. Nutrition and health records are supplied separately
+from this bounded conversation context. Reopening a conversation or reloading
+the page reads its saved state and does not send another generation request.
+
 You may attach PDF, PNG, JPEG, or WebP files when the selected model supports
 files. Each file can be up to 4 MiB; a conversation can contain up to 20 files
 and 8 MiB total, and the account limit is 64 MiB. Attachments are sent in full,
