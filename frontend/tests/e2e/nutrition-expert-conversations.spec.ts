@@ -115,6 +115,7 @@ async function sendSyntheticQuestion(page: Page, message: string): Promise<strin
 type RunView = {
   state: string
   answer: unknown
+  attachments?: Array<{ id: string; file_name: string }>
   provider_attempts: Array<{
     position: number
     provider_kind: string
@@ -352,32 +353,71 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   expect(runRequests).toHaveLength(4)
 
   await page.locator('textarea').fill('synthetic-cancel')
+  const activeResponse = page.waitForResponse(response => response.request().method() === 'PUT' && /\/turns\/[\da-f-]{36}$/i.test(new URL(response.url()).pathname))
   await page.locator('textarea').press('Enter')
+  const active = await (await activeResponse).json() as { id: string }
+  await expect.poll(async () => (await readRun(page, active.id)).state, { intervals: [100], timeout: 2_500 }).toBe('running')
+  const attachButton = page.locator('button[aria-label="Datei anhängen"]')
+  await expect(attachButton).toBeEnabled()
+  const picker = page.waitForEvent('filechooser')
+  await attachButton.click()
+  await (await picker).setFiles({
+    name: 'naechster-entwurf.pdf', mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7\n% Synthetic draft only.\n%%EOF'),
+  })
+  await expect(page.locator('.draft-attachments')).toContainText('naechster-entwurf.pdf')
+  await page.locator('textarea').evaluate(target => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), 'synthetic image'], 'naechster-entwurf.png', { type: 'image/png' }))
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }))
+    }
+  })
+  await expect(page.locator('.draft-attachments li')).toHaveCount(2)
+  await page.locator('textarea').fill('Eine nächste Frage mit Entwürfen')
+  await page.locator('textarea').press('Enter')
+  await page.locator('form.chat-composer').dispatchEvent('submit')
+  expect(runRequests).toHaveLength(5)
+  const activeRun = await readRun(page, active.id)
+  expect(['queued', 'running']).toContain(activeRun.state)
+  expect(activeRun.attachments ?? []).toHaveLength(0)
+  const currentConversation = new URL(page.url()).searchParams.get('conversation')!
+  const draftResponse = await page.request.get(`/api/v1/expert/conversations/${currentConversation}/attachments`)
+  expect(draftResponse.status()).toBe(200)
+  const drafts = await draftResponse.json() as Array<{ id: string; file_name: string }>
+  expect(drafts.map(file => file.file_name)).toEqual(['naechster-entwurf.pdf', 'naechster-entwurf.png'])
   await page.getByRole('button', { name: 'Antwort abbrechen', exact: true }).click()
   await expect(page.locator('.expert-transcript')).toContainText('Antwort abgebrochen')
   await page.reload()
   await expect(page.locator('.expert-transcript')).toContainText('Antwort abgebrochen')
+  await expect(page.locator('.draft-attachments li')).toHaveCount(2)
   expect(runRequests).toHaveLength(5)
-  expect(new Set(runRequests.map(request => request.url)).size).toBe(5)
+  await page.locator('textarea').fill('Eine nächste Frage mit Entwürfen')
+  await page.locator('textarea').press('Enter')
+  await expect(page.locator('.sent-attachments li')).toHaveText(['naechster-entwurf.pdf', 'naechster-entwurf.png'])
+  await expect(page.locator('.answer-text')).toHaveCount(2)
+  await expect.poll(() => runRequests.length).toBe(6)
+  expect(runRequests[5]!.payload.attachment_ids).toEqual(drafts.map(file => file.id))
+  expect(new Set(runRequests.map(request => request.url)).size).toBe(6)
 
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await expect(page.locator('.expert-history')).toContainText('Ballaststoffzufuhr')
   await page.getByRole('button', { name: /Analyse starten/ }).click()
   await expect(page.locator('.answer-text')).toHaveCount(1)
   await expect(page.locator('.conversation-header h2')).toContainText('Analyse -- ')
-  expect(runRequests).toHaveLength(6)
-  expect(runRequests[5]!.payload.kind).toBe('analysis')
+  expect(runRequests).toHaveLength(7)
+  expect(runRequests[6]!.payload.kind).toBe('analysis')
   const analysisUrl = page.url()
   await page.reload()
   await expect(page.locator('.answer-text')).toHaveCount(1)
   expect(page.url()).toBe(analysisUrl)
-  expect(runRequests).toHaveLength(6)
+  expect(runRequests).toHaveLength(7)
 
   await page.locator('textarea').fill('Vergleiche die letzten beiden erfassten Wochen und nenne Datenlücken.')
   await page.locator('textarea').press('Enter')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.locator('.answer-text')).toHaveCount(2)
-  expect(runRequests).toHaveLength(7)
+  expect(runRequests).toHaveLength(8)
 
   await page.locator('input[type="file"]').setInputFiles({
     name: 'nutrition-expert-test.pdf', mimeType: 'application/pdf',
@@ -388,19 +428,19 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await page.locator('textarea').press('Enter')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.locator('.answer-text')).toHaveCount(3)
-  expect(runRequests).toHaveLength(8)
-  expect(runRequests[7]!.payload.attachment_ids).toHaveLength(1)
+  expect(runRequests).toHaveLength(9)
+  expect(runRequests[8]!.payload.attachment_ids).toHaveLength(1)
   await page.reload()
   await expect(page.locator('.sent-attachments')).toContainText('nutrition-expert-test.pdf')
   await expect(page.locator('.answer-text')).toHaveCount(3)
-  expect(runRequests).toHaveLength(8)
+  expect(runRequests).toHaveLength(9)
 
   await page.locator('textarea').fill('Welche Angaben fehlen in diesem Dokument?')
   await page.locator('textarea').press('Enter')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.locator('.answer-text')).toHaveCount(4)
-  expect(runRequests).toHaveLength(9)
-  expect(new Set(runRequests.map(request => request.url)).size).toBe(9)
+  expect(runRequests).toHaveLength(10)
+  expect(new Set(runRequests.map(request => request.url)).size).toBe(10)
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await expect(page.locator('.history-item')).toHaveCount(3)
   const chatId = new URL(chatUrl).searchParams.get('conversation')
@@ -411,7 +451,7 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.history-item')).toHaveCount(2)
   await page.goto(chatUrl)
   await expect(page.getByRole('alert')).toBeVisible()
-  expect(runRequests).toHaveLength(9)
+  expect(runRequests).toHaveLength(10)
 })
 
 test('Nutrition Expert falls back only to a separately authorized provider', async ({ page }) => {

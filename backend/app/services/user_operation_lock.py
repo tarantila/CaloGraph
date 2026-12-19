@@ -170,6 +170,13 @@ def exclusive_user_lifecycle_operation(db: Session, user_id: UUID) -> Iterator[N
 
 
 @contextmanager
+def exclusive_attachment_quota_operation(db: Session, user_id: UUID) -> Iterator[None]:
+    """Serialize an account's attachment mutations while holding its lifecycle lock."""
+    with _operation_lock(db, advisory_lock_id("attachment-quota", user_id), shared=False):
+        yield
+
+
+@contextmanager
 def exclusive_admin_invariant_operation(db: Session) -> Iterator[None]:
     with _operation_lock(db, _admin_invariant_lock_id(), shared=False):
         yield

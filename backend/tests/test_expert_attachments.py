@@ -95,6 +95,126 @@ def test_upload_api_auth_csrf_binary_replay_and_no_external_send(client: TestCli
     assert client.put(unknown_path, content=PDF, headers=headers).status_code == 409
 
 
+def test_delete_api_requires_csrf_ownership_and_revalidates_session(
+    client: TestClient, db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+    from datetime import UTC, datetime
+
+    import app.api.expert_attachments as attachment_api
+    from app.models import UserSession
+
+    own_conversation, own_file, other_conversation, other_file = (uuid4() for _ in range(4))
+    other = User(username="synthetic-delete-other", password_hash=user.password_hash, timezone="UTC")
+    db.add(other)
+    db.commit()
+    for owner, conversation, identifier in ((user, own_conversation, own_file), (other, other_conversation, other_file)):
+        runs.ExpertRunService(db, owner=owner).put_conversation(conversation, ConversationPut(mode="chat"))
+        AttachmentService(db, owner=owner).put(
+            conversation, identifier, name="synthetic.pdf", media_type="application/pdf", data=PDF,
+        )
+    own_path = f"/api/v1/expert/conversations/{own_conversation}/attachments/{own_file}"
+    other_path = f"/api/v1/expert/conversations/{other_conversation}/attachments/{other_file}"
+    assert client.delete(own_path).status_code == 401
+    csrf = login(client)
+    assert client.delete(own_path).status_code == 403
+    assert client.delete(other_path, headers={"X-CSRF-Token": csrf}).status_code == 404
+    assert db.get(ExpertAttachment, (other.id, other_file)) is not None
+
+    write_operation = attachment_api.attachment_write_operation
+
+    @contextmanager
+    def revoke_before_lock(session, owner_id):
+        # A logout after the initial CSRF check must be observed under the lock.
+        with SessionLocal() as revoker:
+            login_session = revoker.scalar(select(UserSession).where(UserSession.user_id == owner_id))
+            assert login_session is not None
+            login_session.revoked_at = datetime.now(UTC)
+            revoker.commit()
+        with write_operation(session, owner_id):
+            yield
+
+    monkeypatch.setattr(attachment_api, "attachment_write_operation", revoke_before_lock)
+    assert client.delete(own_path, headers={"X-CSRF-Token": csrf}).status_code == 401
+    assert db.get(ExpertAttachment, (user.id, own_file)) is not None
+
+
+@pytest.mark.parametrize("method", ["put", "delete"])
+def test_postgres_attachment_session_lock_serializes_logout_and_rolls_back(
+    client: TestClient, db: Session, user: User, monkeypatch: pytest.MonkeyPatch, method: str,
+) -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import text, update
+    from sqlalchemy.exc import OperationalError
+
+    import app.api.expert_attachments as attachment_api
+    from app.models import UserSession
+
+    if db.get_bind().dialect.name != "postgresql":
+        pytest.skip("PostgreSQL session row locks require the disposable PostgreSQL test database")
+    conversation, identifier = uuid4(), uuid4()
+    runs.ExpertRunService(db, owner=user).put_conversation(conversation, ConversationPut(mode="chat"))
+    if method == "delete":
+        AttachmentService(db, owner=user).put(
+            conversation, identifier, name="synthetic.pdf", media_type="application/pdf", data=PDF,
+        )
+    owner_id = user.id
+    csrf = login(client)
+    headers = {"X-CSRF-Token": csrf, "Content-Type": "application/pdf", "X-Attachment-Filename": "synthetic.pdf"}
+    path = f"/api/v1/expert/conversations/{conversation}/attachments/{identifier}"
+
+    def perform():
+        if method == "put":
+            return client.put(path, content=PDF, headers=headers)
+        return client.delete(path, headers=headers)
+
+    # A logout or other session writer holding the row first must fail fast.
+    with SessionLocal() as blocker:
+        assert blocker.scalar(select(UserSession.id).where(UserSession.user_id == owner_id).with_for_update())
+        response = perform()
+        assert response.status_code == 409
+        assert response.json()["type"] == "urn:calograph:problem:user-operation-busy"
+        blocker.rollback()
+
+    revalidate = attachment_api._revalidate_locked_session
+    protected = []
+
+    def revalidate_and_attempt_logout(request, user_id, session):
+        owner = revalidate(request, user_id, session)
+        # A concurrent logout's UPDATE cannot revoke this session before the
+        # attachment transaction commits. The timeout keeps the test bounded.
+        with SessionLocal() as revoker:
+            revoker.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            with pytest.raises(OperationalError) as failure:
+                revoker.execute(update(UserSession).where(UserSession.user_id == user_id).values(revoked_at=datetime.now(UTC)))
+            assert getattr(failure.value.orig, "sqlstate", None) == "55P03"
+            revoker.rollback()
+        protected.append(True)
+        return owner
+
+    monkeypatch.setattr(attachment_api, "_revalidate_locked_session", revalidate_and_attempt_logout)
+    original = getattr(AttachmentService, method)
+
+    def fail_commit(self, *args, **kwargs):
+        def fail():
+            self.db.flush()
+            raise ConnectionProblem("synthetic-failure", 409, "Synthetic failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(self.db, "commit", fail)
+            return original(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AttachmentService, method, fail_commit)
+        assert perform().status_code == 409
+    with SessionLocal() as verify:
+        assert (verify.get(ExpertAttachment, (owner_id, identifier)) is not None) == (method == "delete")
+    assert perform().status_code == (201 if method == "put" else 204)
+    assert protected == [True, True]
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 204
+
+
 @pytest.mark.parametrize("deleted_resource", ["conversation", "attachment"])
 def test_streamed_upload_cannot_resurrect_deleted_resource(
     client: TestClient, db: Session, user: User, deleted_resource: str,
@@ -199,6 +319,125 @@ def test_followup_can_add_fourth_document_and_retains_prior_successful_files(db:
     sent_media = calls[1].messages[-1].attachments
     assert {item.id for item in sent_media} == {str(identifier) for identifier in identifiers}
     assert len(sent_media) == 4
+
+
+def test_uploads_during_active_run_only_reach_provider_on_explicit_followup(db: Session, user: User, monkeypatch) -> None:
+    conversation_id, payload, _connection = _prepare(db, user)
+    attachments = AttachmentService(db, owner=user)
+    original, queued_draft, running_draft = (uuid4() for _ in range(3))
+    attachments.put(conversation_id, original, name="original.pdf", media_type="application/pdf", data=PDF)
+    grant = AIConsentService(db, owner=user).get(payload.consent_id)
+    permission, _ = AIConsentService(db, owner=user).put(uuid4(), AIConsentPut(
+        connection_id=grant.connection_id, configuration_version=grant.configuration_version,
+        purpose=grant.purpose, data_domains=grant.data_domains, include_meal_names=grant.include_meal_names,
+        include_attachments=True, history=grant.history, policy_version=grant.policy_version,
+    ))
+    service = runs.ExpertRunService(db, owner=user)
+    first_id = uuid4()
+    service.put_run(conversation_id, first_id, payload.model_copy(update={
+        "attachment_ids": (original,), "consent_id": permission.id,
+    }))
+    assert service.get_run(first_id).state == "queued"
+    attachments.put(conversation_id, queued_draft, name="queued.png", media_type="image/png", data=PNG)
+    assert {item.id for item in attachments.drafts(conversation_id)} == {queued_draft}
+    monkeypatch.setattr(runs, "ContextBuilder", lambda *a, **k: type("Builder", (), {"build": lambda self, _prefs: _context()})())
+    requests = []
+
+    def generate_synthetic(*_args, **kwargs):
+        requests.append(kwargs["request"])
+        if len(requests) == 1:
+            assert service.get_run(first_id).state == "running"
+            attachments.put(conversation_id, running_draft, name="running.pdf", media_type="application/pdf", data=PDF)
+            assert {item.id for item in attachments.drafts(conversation_id)} == {queued_draft, running_draft}
+        return _success()
+
+    monkeypatch.setattr(runs, "generate", generate_synthetic)
+    runs.execute_run(user.id, first_id)
+    first = service.get_run(first_id)
+    assert first.state == "succeeded"
+    assert [item.id for item in first.attachments] == [original]
+    assert [item.id for item in requests[0].messages[-1].attachments] == [str(original)]
+    assert len(requests) == 1
+
+    second_id = uuid4()
+    service.put_run(conversation_id, second_id, payload.model_copy(update={
+        "attachment_ids": (queued_draft, running_draft), "consent_id": permission.id,
+    }))
+    runs.execute_run(user.id, second_id)
+    assert service.get_run(second_id).state == "succeeded"
+    assert len(requests) == 2
+    media_ids = [item.id for item in requests[1].messages[-1].attachments]
+    assert len(media_ids) == 3 and set(media_ids) == {str(original), str(queued_draft), str(running_draft)}
+
+
+@pytest.mark.parametrize("mutation", ["upload", "delete"])
+@pytest.mark.parametrize("routed", [False, True])
+def test_attachment_write_allows_run_admission_and_completion(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, mutation: str, routed: bool,
+) -> None:
+    from app.services.user_operation_lock import (
+        UserOperationBusy,
+        exclusive_user_lifecycle_operation,
+    )
+    from tests.test_expert_runs import _queued_with_fallback
+
+    if routed:
+        run_id = _queued_with_fallback(db, user)
+        conversation_id = runs.ExpertRunService(db, owner=user).get_run(run_id).conversation_id
+    else:
+        conversation_id, payload, _ = _prepare(db, user, provider_kind="openai_api")
+        run_id = uuid4()
+        runs.ExpertRunService(db, owner=user).put_run(conversation_id, run_id, payload)
+    owner_id = user.id
+    attachment_id = uuid4()
+    attachments = AttachmentService(db, owner=user)
+    if mutation == "delete":
+        attachments.put(conversation_id, attachment_id, name="draft.pdf", media_type="application/pdf", data=PDF)
+    monkeypatch.setattr(runs, "ContextBuilder", lambda *a, **k: type("Builder", (), {"build": lambda self, _prefs: _context()})())
+    provider_calls = []
+
+    def native(*_args, **kwargs):
+        kwargs["authorize_send"](())
+        provider_calls.append("native")
+        return _success(), frozenset()
+
+    def routed_generate(*_args, **_kwargs):
+        provider_calls.append("routed")
+        if len(provider_calls) == 1:
+            raise runs.GenerationFailure("provider_unavailable", fallback_safe=True)
+        return _success()
+
+    monkeypatch.setattr(runs, "execute_openai_tool_turns", native)
+    monkeypatch.setattr(runs, "generate", routed_generate)
+    commit = db.commit
+    overlaps = []
+
+    def commit_with_run() -> None:
+        # The attachment mutation has acquired both locks but has not committed.
+        # Exercise claim, media, native authorization or fallback, and finalization.
+        with SessionLocal() as other:
+            with pytest.raises(UserOperationBusy), exclusive_user_lifecycle_operation(other, owner_id):
+                pass
+            other_owner = other.get(User, owner_id)
+            assert other_owner is not None
+            with pytest.raises(UserOperationBusy):
+                AttachmentService(other, owner=other_owner).put(
+                    conversation_id, uuid4(), name="concurrent.pdf", media_type="application/pdf", data=PDF,
+                )
+        runs.execute_run(owner_id, run_id)
+        overlaps.append(True)
+        commit()
+
+    monkeypatch.setattr(db, "commit", commit_with_run)
+    if mutation == "upload":
+        attachments.put(conversation_id, attachment_id, name="draft.pdf", media_type="application/pdf", data=PDF)
+    else:
+        attachments.delete(conversation_id, attachment_id)
+    monkeypatch.setattr(db, "commit", commit)
+    result = runs.ExpertRunService(db, owner=user).get_run(run_id)
+    assert overlaps == [True] and result.state == "succeeded", result.error_code
+    assert provider_calls == (["routed", "routed"] if routed else ["native"])
+    assert (db.get(ExpertAttachment, (owner_id, attachment_id)) is not None) == (mutation == "upload")
 
 
 @pytest.mark.parametrize("kind", [ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC, ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY])
