@@ -43,7 +43,7 @@ from app.ai.subscription_credentials import (
 )
 from app.ai.subscription_readiness import subscription_credential_ready
 from app.database import SessionLocal, engine
-from app.expert.anthropic_tools import execute_anthropic_tool_turns
+from app.expert.anthropic_tools import _anthropic_schema, execute_anthropic_tool_turns
 from app.expert.attachments import AttachmentService, attachment_view
 from app.expert.chat_contracts import (
     ConversationPage,
@@ -69,8 +69,9 @@ from app.expert.contracts import MealEvidencePage
 from app.expert.gemini_tools import execute_gemini_tool_turns, supports_gemini_native_tools
 from app.expert.openai_tools import execute_openai_tool_turns
 from app.expert.preferences import ExpertPreferencesService
+from app.expert.request_budget import message_json_bytes, request_headroom
 from app.expert.subscription_tools import ToolLoopFailure, execute_subscription_tool_turns
-from app.expert.tools import NutritionExpertToolExecutor, ToolResult
+from app.expert.tools import NutritionExpertToolExecutor, ToolResult, tool_catalog
 from app.models import (
     AIConsent,
     AIProviderConnection,
@@ -94,6 +95,8 @@ from app.services.user_operation_lock import (
 ACTIVE_STATES = ("queued", "running")
 MAX_CONTEXT_BYTES = 96 * 1024
 MAX_TOOL_SNAPSHOT_BYTES = 128 * 1024
+MAX_HISTORY_BYTES = 48 * 1024
+MAX_HISTORY_MESSAGE_CHARS = 8_000
 SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS = 8
 SUBSCRIPTION_PREPARATION_MAX_WAIT = 2.0
 FAILURE_FINALIZATION_MAX_ATTEMPTS = 8
@@ -133,26 +136,85 @@ def _expert_response_schema() -> dict[str, Any]:
     return cast(dict[str, Any], schema)
 
 
-def _history_answer(answer: ExpertAnswer) -> str:
-    """Keep prior assistant context as valid structured JSON within its bound."""
+def _history_answer(
+    answer: ExpertAnswer, *, max_bytes: int = MAX_HISTORY_BYTES, max_wire_bytes: int | None = None,
+) -> str:
+    """Keep complete prior text, adding whole structured components when they fit."""
     def encode(value: ExpertAnswer) -> str:
         return json.dumps(value.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":"))
 
-    if len(encode(answer).encode("utf-8")) <= 7_800:
-        return encode(answer)
+    def fits(text: str) -> bool:
+        return (
+            1 <= len(text) <= MAX_HISTORY_MESSAGE_CHARS
+            and len(text.encode("utf-8")) <= max_bytes
+            and (
+                max_wire_bytes is None
+                or message_json_bytes(AIMessage(role="assistant", content=text)) <= max_wire_bytes
+            )
+        )
+
+    full = encode(answer)
+    if fits(full):
+        return full
     compact = ExpertAnswer(
         presentation=answer.presentation, text=answer.text, findings=(), limitations=(),
         follow_up=(), conversation_title=None,
     )
-    if len(encode(compact).encode("utf-8")) > 7_800:
-        return ""
-    # Add only whole findings; each candidate is serialized afresh, never cut mid-JSON.
+    if not fits(encode(compact)):
+        # JSON escaping or overhead can exceed the remaining budget. Plain text
+        # still carries the complete historical answer when it fits.
+        return answer.text if fits(answer.text) else ""
+    # Keep whole components and never cut a serialized answer mid-JSON.
     for finding in answer.findings:
         candidate = compact.model_copy(update={"findings": (*compact.findings, finding)})
-        if len(encode(candidate).encode("utf-8")) > 7_800:
-            break
+        if fits(encode(candidate)):
+            compact = candidate
+    for field in ("limitations", "follow_up", "suggested_messages"):
+        for value in getattr(answer, field):
+            candidate = compact.model_copy(update={field: (*getattr(compact, field), value)})
+            if fits(encode(candidate)):
+                compact = candidate
+    candidate = compact.model_copy(update={"conversation_title": answer.conversation_title})
+    if fits(encode(candidate)):
         compact = candidate
     return encode(compact)
+
+
+def _uses_native_tools(
+    kind: ProviderKind, model_id: str, compatible_enabled: bool, domains: frozenset[str],
+) -> bool:
+    return (
+        kind in {
+            ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
+            ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
+        }
+        and bool(domains)
+        and (kind != ProviderKind.GEMINI or supports_gemini_native_tools(model_id))
+        and (kind not in {ProviderKind.LOCAL, ProviderKind.GATEWAY} or compatible_enabled)
+    )
+
+
+def _budget_history(history: Sequence[ExpertRun], headroom: int) -> list[AIMessage]:
+    """Select a chronological suffix of complete pairs within both budgets."""
+    pairs: list[tuple[AIMessage, AIMessage]] = []
+    content_bytes = 0
+    for old in history:
+        user_message = AIMessage(role="user", content=old.message)
+        user_bytes = len(old.message.encode("utf-8"))
+        user_wire_bytes = message_json_bytes(user_message)
+        # Each inserted message adds one comma to the nonempty messages array.
+        text = _history_answer(
+            ExpertAnswer.model_validate(old.answer),
+            max_bytes=MAX_HISTORY_BYTES - content_bytes - user_bytes,
+            max_wire_bytes=headroom - user_wire_bytes - 2,
+        )
+        if not text:
+            break
+        assistant_message = AIMessage(role="assistant", content=text)
+        headroom -= user_wire_bytes + message_json_bytes(assistant_message) + 2
+        content_bytes += user_bytes + len(text.encode("utf-8"))
+        pairs.append((user_message, assistant_message))
+    return [message for pair in reversed(pairs) for message in pair]
 
 
 def _prepare_subscription_grant(
@@ -1242,27 +1304,10 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         ExpertRun.connection_id == row.connection_id,
                         ExpertRun.connection_version == row.connection_version,
                     )
-                    .order_by(ExpertRun.created_at.desc())
+                    .order_by(ExpertRun.created_at.desc(), ExpertRun.id.desc())
                     .limit(4)
                 )
             )
-            history_messages: list[AIMessage] = []
-            history_bytes = 0
-            for old in reversed(history):
-                answer = ExpertAnswer.model_validate(old.answer)
-                text = _history_answer(answer)
-                if not text:
-                    continue
-                size = len(old.message.encode()) + len(text.encode())
-                if history_bytes + size > 48 * 1024:
-                    continue
-                history_bytes += size
-                history_messages.extend(
-                    [
-                        AIMessage(role="user", content=old.message),
-                        AIMessage(role="assistant", content=text),
-                    ]
-                )
             media = AttachmentService(db, owner=owner).generation_media(
                 row.conversation_id, payload.attachment_ids,
             )
@@ -1274,15 +1319,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
             native_meal_names_enabled = (
                 "nutrition" in native_tool_domains and setup.preferences.include_meal_names
             )
-            native_tools_enabled = target.provider_kind in {
-                ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
-                ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
-            } and bool(native_tool_domains) and (
-                target.provider_kind != ProviderKind.GEMINI
-                or supports_gemini_native_tools(row.model_id)
-            ) and (
-                target.provider_kind not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
-                or target.compatible_tools_enabled
+            native_tools_enabled = _uses_native_tools(
+                ProviderKind(row.provider_kind), row.model_id, target.compatible_tools_enabled,
+                native_tool_domains,
             )
             base_instruction = (
                 SYSTEM_PROMPT + (
@@ -1311,13 +1350,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 system_instruction=base_instruction + "\n" + json.dumps(
                     answer_schema, ensure_ascii=False, separators=(",", ":"),
                 ),
-                messages=tuple(
-                    [
-                        *context_messages,
-                        *history_messages,
-                        AIMessage(role="user", content=message, attachments=media),
-                    ]
-                ),
+                messages=(*context_messages, AIMessage(role="user", content=message, attachments=media)),
                 model_id=row.model_id,
                 max_output_tokens=4096,
             )
@@ -1339,6 +1372,51 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     "activity tool result, or historical base-target tool result. No arbitrary URLs, SQL, or other tools. "
                     "Return the JSON object matching the supplied response schema.",
                 })
+            # Consider every candidate that could receive this request. A
+            # fallback must never bypass the initial wire budget.
+            candidates = [(ProviderKind(row.provider_kind), row.model_id, target.compatible_tools_enabled)]
+            if row.routing_version is not None:
+                candidates = []
+                for candidate in row.routing_snapshot or []:
+                    if not candidate.get("enabled") or not candidate.get("ready") or not candidate.get("consent_id"):
+                        continue
+                    kind = ProviderKind(candidate["provider_kind"])
+                    compatible = False
+                    if kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
+                        connection = db.get(
+                            AIProviderConnection, (owner_id, UUID(candidate["connection_id"])),
+                            populate_existing=True,
+                        )
+                        compatible = connection is not None and connection.compatible_tools_enabled
+                    candidates.append((kind, candidate["model_id"], compatible))
+            headrooms: list[int] = []
+            catalog = tool_catalog(native_tool_domains, include_meal_names=native_meal_names_enabled)
+            for kind, model_id, compatible in candidates:
+                uses_tools = _uses_native_tools(kind, model_id, compatible, native_tool_domains)
+                variant = (
+                    native_request if uses_tools else
+                    subscription_request if kind == ProviderKind.CHATGPT_PLAN else request
+                )
+                assert variant is not None
+                variant = variant.model_copy(update={"model_id": model_id})
+                if uses_tools and kind == ProviderKind.ANTHROPIC:
+                    variant = _anthropic_schema(variant)
+                headrooms.append(request_headroom(variant, catalog if uses_tools else ()))
+            headroom = min(headrooms, default=0)
+            if headrooms and headroom < 0:
+                raise GenerationFailure("context_too_large")
+            history_messages = _budget_history(history, headroom)
+
+            def with_history(variant: GenerationRequest) -> GenerationRequest:
+                return GenerationRequest.model_validate({
+                    **variant.model_dump(mode="python", warnings=False),
+                    "messages": (*context_messages, *history_messages, variant.messages[-1]),
+                })
+
+            request = with_history(request)
+            subscription_request = with_history(subscription_request)
+            if native_request is not None:
+                native_request = with_history(native_request)
             provider_kind, base_url, timeout = (
                 ProviderKind(row.provider_kind),
                 str(target.base_url) if target.base_url else None,
@@ -1638,12 +1716,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         ProviderKind.CHATGPT_PLAN, ProviderKind.OPENAI_API, ProviderKind.ANTHROPIC,
                         ProviderKind.GEMINI, ProviderKind.LOCAL, ProviderKind.GATEWAY,
                     }:
-                        candidate_uses_native_tools = bool(native_tool_domains) and (
-                            candidate_kind != ProviderKind.GEMINI
-                            or supports_gemini_native_tools(str(candidate["model_id"]))
-                        ) and (
-                            candidate_kind not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}
-                            or attempt_compatible_tools_enabled
+                        candidate_uses_native_tools = _uses_native_tools(
+                            candidate_kind, str(candidate["model_id"]),
+                            attempt_compatible_tools_enabled, native_tool_domains,
                         )
                         if candidate_uses_native_tools:
                             result, tool_evidence_ids = run_native_tools(

@@ -820,6 +820,24 @@ from a provider; its result will not be stored after cancellation or account
 deletion. Lost workers become interrupted after ten minutes and are never
 automatically retried.
 
+Conversation context uses up to four successful turns matching the account,
+conversation, preferences version, connection ID and connection version. The newest turns
+are selected first within a 48 KiB budget for the combined UTF-8 message
+contents, then sent in chronological order as complete user and assistant
+pairs. Structured answers retain whole components that fit the message and
+remaining byte limits. If JSON encoding cannot preserve the complete answer
+text within those limits, the text is sent directly when it fits. Prior answers
+are historical context and do not provide current evidence.
+
+Before dispatch, the service also accounts for UTF-8 JSON escaping in the
+initial request, including the selected response schema and enabled tool
+catalog. It reserves space for provider framing and checks all eligible
+fallback variants. The newest complete history pairs are retained within the
+remaining space. Context, the current message and its attachments are never
+truncated to make room. If the mandatory request exceeds the budget, the run
+fails with `context_too_large` before sending. Native tool continuations keep
+their existing separate transport bounds.
+
 Identity receipts retain only an account ID, resource UUID and timestamp. They
 survive conversation/connection deletion and are removed on account deletion. The
 complete `0047` preference, `0056` consent/connection-retention and `0057` merge

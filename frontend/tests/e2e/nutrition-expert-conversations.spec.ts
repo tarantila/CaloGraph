@@ -367,6 +367,40 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.conversation-header h2')).toContainText('Analyse -- ')
   expect(runRequests).toHaveLength(6)
   expect(runRequests[5]!.payload.kind).toBe('analysis')
+  const analysisUrl = page.url()
+  await page.reload()
+  await expect(page.locator('.answer-text')).toHaveCount(1)
+  expect(page.url()).toBe(analysisUrl)
+  expect(runRequests).toHaveLength(6)
+
+  await page.locator('textarea').fill('Vergleiche die letzten beiden erfassten Wochen und nenne Datenlücken.')
+  await page.locator('textarea').press('Enter')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.answer-text')).toHaveCount(2)
+  expect(runRequests).toHaveLength(7)
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'nutrition-expert-test.pdf', mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7\n% Synthetic nutrition document without personal data.\n%%EOF'),
+  })
+  await expect(page.locator('.draft-attachments')).toContainText('nutrition-expert-test.pdf')
+  await page.locator('textarea').fill('Besprich das synthetische Dokument mit mir.')
+  await page.locator('textarea').press('Enter')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.answer-text')).toHaveCount(3)
+  expect(runRequests).toHaveLength(8)
+  expect(runRequests[7]!.payload.attachment_ids).toHaveLength(1)
+  await page.reload()
+  await expect(page.locator('.sent-attachments')).toContainText('nutrition-expert-test.pdf')
+  await expect(page.locator('.answer-text')).toHaveCount(3)
+  expect(runRequests).toHaveLength(8)
+
+  await page.locator('textarea').fill('Welche Angaben fehlen in diesem Dokument?')
+  await page.locator('textarea').press('Enter')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.answer-text')).toHaveCount(4)
+  expect(runRequests).toHaveLength(9)
+  expect(new Set(runRequests.map(request => request.url)).size).toBe(9)
   await page.getByRole('link', { name: 'Neues Gespräch', exact: true }).click()
   await expect(page.locator('.history-item')).toHaveCount(3)
   const chatId = new URL(chatUrl).searchParams.get('conversation')
@@ -377,7 +411,7 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   await expect(page.locator('.history-item')).toHaveCount(2)
   await page.goto(chatUrl)
   await expect(page.getByRole('alert')).toBeVisible()
-  expect(runRequests).toHaveLength(6)
+  expect(runRequests).toHaveLength(9)
 })
 
 test('Nutrition Expert falls back only to a separately authorized provider', async ({ page }) => {
