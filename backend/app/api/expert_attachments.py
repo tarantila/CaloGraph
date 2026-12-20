@@ -9,6 +9,8 @@ from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response, Security
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.ai.connections import ConnectionProblem
@@ -18,23 +20,50 @@ from app.auth.dependencies import (
     _revalidate_locked_session,
     _validate_csrf,
     current_user,
-    require_csrf_exclusive,
 )
 from app.auth.openapi import session_scheme
+from app.auth.security import hash_session_token, session_cookie_name
 from app.database import get_db
-from app.expert.attachments import MAX_ATTACHMENT_BYTES, MEDIA_TYPES, AttachmentService
-from app.expert.chat_contracts import AttachmentView
-from app.models import User
-from app.services.user_operation_lock import (
-    exclusive_user_lifecycle_operation,
-    shared_user_operation,
+from app.expert.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    MEDIA_TYPES,
+    AttachmentService,
+    attachment_write_operation,
 )
+from app.expert.chat_contracts import AttachmentView
+from app.models import User, UserSession
+from app.services.user_operation_lock import UserOperationBusy, shared_user_operation
 
 router = APIRouter(prefix="/expert/conversations", tags=["Nutrition Expert"], dependencies=[Security(session_scheme)], responses=ai_router.responses)
 
 
 _upload_guard = threading.Lock()
 _upload_owners: set[UUID] = set()
+
+
+def _lock_attachment_session(request: Request, owner_id: UUID, db: Session) -> None:
+    """Keep the revalidated session valid until the attachment transaction commits."""
+    raw = request.cookies.get(session_cookie_name(), "")
+    if not raw:
+        return  # The subsequent session revalidation rejects a missing cookie.
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        return  # The isolated SQLite test backend has no row-level locks.
+    try:
+        if dialect == "postgresql":
+            db.scalar(
+                select(UserSession.id)
+                .where(UserSession.user_id == owner_id, UserSession.token_hash == hash_session_token(raw))
+                .with_for_update(read=True, nowait=True)
+            )
+        else:
+            raise RuntimeError("Unsupported attachment database dialect")
+    except OperationalError as exc:
+        pg_code = getattr(exc.orig, "sqlstate", None)
+        if pg_code == "55P03":
+            db.rollback()
+            raise UserOperationBusy from None
+        raise
 
 
 @contextmanager
@@ -89,7 +118,8 @@ async def put_attachment(
                         data.extend(chunk)
             except TimeoutError:
                 raise ConnectionProblem("expert-attachment-timeout", 408, "Die Übertragung hat zu lange gedauert.") from None
-            with exclusive_user_lifecycle_operation(db, owner_id):
+            with attachment_write_operation(db, owner_id):
+                _lock_attachment_session(request, owner_id, db)
                 fresh_owner = _revalidate_locked_session(request, owner_id, db)
                 _validate_csrf(request, x_csrf_token, fresh_owner, db)
                 view, created = AttachmentService(db, owner=fresh_owner).put(
@@ -104,11 +134,17 @@ async def put_attachment(
 
 @router.delete("/{conversation_id}/attachments/{identifier}", status_code=204, response_class=Response, operation_id="expert_delete_attachment")
 def delete_attachment(
-    conversation_id: UUID, identifier: UUID,
-    owner: Annotated[User, Depends(require_csrf_exclusive)], db: Annotated[Session, Depends(get_db)],
+    conversation_id: UUID, identifier: UUID, request: Request,
+    owner: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_db)],
+    x_csrf_token: Annotated[str, Header()] = "",
 ) -> Response:
     try:
-        AttachmentService(db, owner=owner).delete(conversation_id, identifier, _operation_locked=True)
+        _validate_csrf(request, x_csrf_token, owner, db)
+        with attachment_write_operation(db, owner.id):
+            _lock_attachment_session(request, owner.id, db)
+            fresh_owner = _revalidate_locked_session(request, owner.id, db)
+            _validate_csrf(request, x_csrf_token, fresh_owner, db)
+            AttachmentService(db, owner=fresh_owner).delete(conversation_id, identifier, _operation_locked=True)
         return Response(status_code=204)
     except ConnectionProblem as exc:
         _problem(exc)

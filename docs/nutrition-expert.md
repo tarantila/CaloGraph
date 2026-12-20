@@ -82,9 +82,10 @@ range menu.
 
 The message box sends with **Enter**; use **Shift+Enter** for a newline. You can
 edit the suggested follow-up questions before sending. While a response is
-running, you can already type the next message and send it after the response
-finishes or you cancel it. File attachments remain disabled during a running
-response. A failed, interrupted, or cancelled message can be
+running, you can type the next message and attach files to its draft. The files
+are saved in CaloGraph and are included only when you explicitly send the
+next message after the response finishes or you cancel it. A failed,
+interrupted, or cancelled message can be
 reused as a draft; review it and explicitly send it again. CaloGraph does not
 silently repeat that request.
 

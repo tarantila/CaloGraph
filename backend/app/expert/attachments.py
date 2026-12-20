@@ -3,7 +3,8 @@
 import base64
 import hashlib
 import unicodedata
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -20,13 +21,25 @@ from app.models import (
     ExpertRun,
     User,
 )
-from app.services.user_operation_lock import exclusive_user_lifecycle_operation
+from app.services.user_operation_lock import (
+    exclusive_attachment_quota_operation,
+    shared_user_operation,
+)
 
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_CONVERSATION_BYTES = 8 * 1024 * 1024
 MAX_ACCOUNT_BYTES = 64 * 1024 * 1024
 MAX_ATTACHMENTS = 20
 MEDIA_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/webp"})
+
+
+@contextmanager
+def attachment_write_operation(db: Session, owner_id: UUID) -> Iterator[None]:
+    # Lifecycle changes and run creation still require the exclusive user lock.
+    # Shared lifecycle protection lets an existing run finish while these writes
+    # serialize quota/identity checks and attachment deletion across workers.
+    with shared_user_operation(db, owner_id), exclusive_attachment_quota_operation(db, owner_id):
+        yield
 
 
 def _now() -> datetime:
@@ -114,7 +127,7 @@ class AttachmentService:
         context = (
             nullcontext()
             if _operation_locked
-            else exclusive_user_lifecycle_operation(self.db, self.owner.id)
+            else attachment_write_operation(self.db, self.owner.id)
         )
         with context:
             self._active()
@@ -192,7 +205,7 @@ class AttachmentService:
         context = (
             nullcontext()
             if _operation_locked
-            else exclusive_user_lifecycle_operation(self.db, self.owner.id)
+            else attachment_write_operation(self.db, self.owner.id)
         )
         with context:
             self._active()

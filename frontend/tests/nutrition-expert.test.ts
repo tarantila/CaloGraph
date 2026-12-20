@@ -7,7 +7,7 @@ vi.mock('../src/api', () => ({ api: apiMock, ApiError: class ApiError extends Er
   constructor(message: string, public status: number, public requestId?: string, public retryAfter?: string, public problemType?: string) { super(message) }
 }, ApiTransportError: class ApiTransportError extends Error {} }))
 import { ApiError, ApiTransportError } from '../src/api'
-import { setLocale } from '../src/i18n'
+import { i18n, setLocale } from '../src/i18n'
 import type { AIConsentPut, AttachmentView, ConversationView, ExpertSetup, RunPut, RunView } from '../src/generated/ai-contracts'
 import NutritionExpertView from '../src/views/NutritionExpertView.vue'
 import { useAuthStore } from '../src/stores/auth'
@@ -44,14 +44,14 @@ function dispatchTransfer(target: Element, type: string, options: { files?: File
 async function mounted(query = '', userId = 'synthetic-owner') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/nutrition-expert', name: 'nutrition-expert', component: { template: '<div />' } },
-    { path: '/settings/providers', name: 'account-ai-providers', component: { template: '<div />' } },
+    { path: '/konto/ki-anbieter', name: 'account-ai-providers', component: { template: '<div />' } },
     { path: '/settings/expert', name: 'account-nutrition-expert', component: { template: '<div />' } },
   ] })
   await router.push('/nutrition-expert' + query)
   setActivePinia(createPinia())
   useAuthStore().user = { id: userId, username: userId, language: 'en', timezone: 'Europe/Berlin', week_starts_on: 0, raw_payload_retention_days: 30, is_admin: false, is_active: true, deactivated_at: null }
   setAuthenticatedIdentity(userId)
-  const wrapper = mount(NutritionExpertView, { global: { plugins: [router] } })
+  const wrapper = mount(NutritionExpertView, { global: { plugins: [router, i18n] } })
   wrappers.push(wrapper)
   await flushPromises()
   return { wrapper, router }
@@ -134,6 +134,23 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(wrapper => wrapper.unmount()); setAuthenticatedIdentity(null); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('Nutrition Expert chat', () => {
+  it.each([
+    ['de', 'Einstellungen', 'Wähle zuerst einen aktiven KI-Anbieter mit einem Modell in deinen Einstellungen.'],
+    ['en', 'settings', 'First select an active AI provider and model in your settings.'],
+  ] as const)('links the %s provider notice to AI settings', async (locale, linkText, notice) => {
+    setLocale(locale)
+    state = { ...state, generation_available: false, connection: null }
+    const { wrapper } = await mounted()
+    const alert = wrapper.get('.expert-notice')
+    expect(alert.text()).toBe(notice)
+    const links = alert.findAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]!.text()).toBe(linkText)
+    expect(links[0]!.attributes('href')).toBe('/konto/ki-anbieter')
+    expect(links[0]!.attributes('tabindex')).toBeUndefined()
+    expect(links[0]!.element).toHaveProperty('tabIndex', 0)
+  })
+
   it('keeps the draft editable and waits for another conversation without showing its messages or resending', async () => {
     vi.useFakeTimers()
     conversations = [
@@ -1107,15 +1124,157 @@ describe('Nutrition Expert chat', () => {
     expect(writes().filter(([path]) => /\/attachments\//.test(path))).toHaveLength(5)
     expect(wrapper.findAll('.draft-attachments li')).toHaveLength(5)
   })
-  it('prevents file navigation but ignores drops while a run is active', async () => {
+  it.each([
+    ['queued', 'succeeded'], ['running', 'failed'], ['running', 'cancelled'],
+  ] as const)('keeps new files separate from a %s run through %s and explicit send', async (initial, terminal) => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const originalFile: AttachmentView = { id: 'original-file', file_name: 'original.pdf', media_type: 'application/pdf', byte_size: 20, created_at: '2026-11-14T00:00:00Z' }
+    const originalRun: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Active synthetic request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: initial, answer: null, attachments: [originalFile] }
+    turns = [originalRun]
+    grants.nutrition_chat = { id: 'grant-1', include_attachments: false, connection_id: connection.id }
+    const implementation = apiMock.getMockImplementation()!
+    const status: { resolve?: (value: RunView) => void } = {}
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/active-run') return new Promise<RunView>(resolve => { status.resolve = resolve })
+      if (path === '/expert/runs/active-run/cancel' && options?.method === 'PUT') {
+        const cancelled: RunView = { ...originalRun, state: 'cancelled' }
+        turns = [cancelled]
+        return cancelled
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(status.resolve).toBeTypeOf('function')
+      expect(wrapper.get('button[aria-label="Attach file"]').element).toHaveProperty('disabled', false)
+      expect(wrapper.get('button[aria-label="Dictate message"]').element).toHaveProperty('disabled', true)
+      await wrapper.get('textarea').setValue('Next synthetic question')
+      const pdf = new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })
+      const input = wrapper.get('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [pdf] })
+      await input.trigger('change'); await flushPromises()
+      const image = new File(['synthetic image'], 'next.png', { type: 'image/png' })
+      const discarded = new File(['%PDF-1.4'], 'discard.pdf', { type: 'application/pdf' })
+      const textarea = wrapper.get('textarea').element
+      expect(dispatchTransfer(textarea, 'dragenter', { files: [image, discarded] }).defaultPrevented).toBe(true)
+      expect(dispatchTransfer(textarea, 'drop', { files: [image, discarded] }).defaultPrevented).toBe(true)
+      await flushPromises()
+      expect(wrapper.findAll('.draft-attachments li')).toHaveLength(3)
+      await wrapper.get('button[aria-label="Remove attachment discard.pdf"]').trigger('click'); await flushPromises()
+      const [pdfId, imageId] = attachments.map(file => file.id)
+      expect(attachments.map(file => file.file_name)).toEqual(['next.pdf', 'next.png'])
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+      await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+      expect(delivered).toHaveLength(0)
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(0)
+      expect(turns[0]!.attachments).toEqual([originalFile])
+      expect(writes().filter(([path]) => String(path).includes('/consents/'))).toHaveLength(0)
+
+      if (terminal === 'cancelled') {
+        await wrapper.get('button[aria-label="Cancel response"]').trigger('click'); await flushPromises()
+        status.resolve?.(originalRun)
+      } else {
+        const result: RunView = { ...originalRun, state: terminal, answer: terminal === 'succeeded' ? { text: 'Completed synthetic response' } : null }
+        turns = [result]
+        status.resolve?.(result)
+      }
+      await flushPromises()
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Next synthetic question')
+      expect(wrapper.findAll('.draft-attachments li')).toHaveLength(2)
+      expect(delivered).toHaveLength(0)
+      expect(wrapper.get('.composer-send').element).toHaveProperty('disabled', false)
+      await wrapper.get('form.chat-composer').trigger('submit'); await flushPromises()
+      expect(wrapper.get('[role="dialog"]').text()).toContain('in full')
+      expect(delivered).toHaveLength(0)
+      await button(wrapper, 'Allow and start').trigger('click'); await flushPromises()
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]!.attachment_ids).toEqual([pdfId, imageId])
+      expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(1)
+      expect(turns[0]!.attachments).toEqual([originalFile])
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('restores locally saved attachment drafts on reopening an active conversation without sending', async () => {
     conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
     turns = [{ ...savedRun('active-run', { kind: 'chat', message: 'Active synthetic request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null }]
     const { wrapper } = await mounted('?conversation=conversation-1')
-    const file = new File(['%PDF-1.4'], 'busy.pdf', { type: 'application/pdf' })
-    const dropped = dispatchTransfer(wrapper.get('textarea').element, 'drop', { files: [file] })
+    dispatchTransfer(wrapper.get('textarea').element, 'drop', { files: [new File(['%PDF-1.4'], 'saved-next.pdf', { type: 'application/pdf' })] })
     await flushPromises()
-    expect(dropped.defaultPrevented).toBe(true)
-    expect(writes().filter(([path]) => /\/attachments\//.test(path))).toHaveLength(0)
+    expect(wrapper.get('.draft-attachments').text()).toContain('saved-next.pdf')
+    wrapper.unmount()
+    const reopened = await mounted('?conversation=conversation-1')
+    expect(reopened.wrapper.get('.draft-attachments').text()).toContain('saved-next.pdf')
+    expect(reopened.wrapper.get('button[aria-label="Attach file"]').element).toHaveProperty('disabled', false)
+    expect(delivered).toHaveLength(0)
+    expect(writes().filter(([path]) => String(path).includes('/turns/'))).toHaveLength(0)
+  })
+  it('keeps the poll retry available when a file is added after a status failure', async () => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Active synthetic request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    let reads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/active-run') {
+        if (++reads === 1) throw new ApiError('forbidden', 403)
+        return { ...running, state: 'succeeded', answer: { text: 'Recovered answer' } }
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.text()).toContain('The status could not be loaded')
+      await wrapper.get('textarea').setValue('Keep this draft')
+      dispatchTransfer(wrapper.get('textarea').element, 'drop', { files: [new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })] })
+      await flushPromises()
+      expect(wrapper.get('.draft-attachments').text()).toContain('next.pdf')
+      await button(wrapper, 'Try again').trigger('click')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(reads).toBe(2)
+      expect(wrapper.text()).toContain('Recovered answer')
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Keep this draft')
+      expect(wrapper.get('.draft-attachments').text()).toContain('next.pdf')
+      expect(delivered).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+  it.each([true, false])('keeps upload retry available after status retry when polling fails first: %s', async pollFirst => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Active synthetic request', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    let reads = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/active-run') {
+        if (++reads === 1) throw new ApiError('forbidden', 403)
+        return { ...running, state: 'succeeded', answer: { text: 'Recovered answer' } }
+      }
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      if (pollFirst) { await vi.advanceTimersByTimeAsync(700); await flushPromises() }
+      nextUploadFailure = new Error('synthetic transport failure')
+      dispatchTransfer(wrapper.get('textarea').element, 'drop', { files: [new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })] })
+      await flushPromises()
+      if (!pollFirst) { await vi.advanceTimersByTimeAsync(700); await flushPromises() }
+      expect(wrapper.text()).toContain('The status could not be loaded')
+      expect(wrapper.text()).toContain('The attachment could not be transferred')
+      await button(wrapper, 'Try again').trigger('click')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.text()).toContain('Recovered answer')
+      expect(button(wrapper, 'Retry attachment upload')).toBeDefined()
+      await button(wrapper, 'Retry attachment upload').trigger('click'); await flushPromises()
+      expect(wrapper.get('.draft-attachments').text()).toContain('next.pdf')
+      const uploads = writes().filter(([path]) => /\/attachments\//.test(path))
+      expect(uploads).toHaveLength(2)
+      expect(uploads[0]![0]).toBe(uploads[1]![0])
+      expect(delivered).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
   })
   it('discards a late dropped-file upload after route navigation', async () => {
     const { wrapper, router } = await mounted()
@@ -1411,6 +1570,8 @@ describe('Nutrition Expert chat', () => {
     const replacement = action === 'suggestion' ? wrapper.get('.follow-ups button') : button(wrapper, 'Reuse message')
     expect(replacement.attributes('disabled')).toBeDefined()
     expect(wrapper.get('.draft-attachments button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="Attach file"]').attributes('disabled')).toBeDefined()
+    dispatchTransfer(wrapper.get('textarea').element, 'drop', { files: [new File(['%PDF-1.4'], 'blocked.pdf', { type: 'application/pdf' })] })
     // Exercise the handlers as well as native disabled-control behavior.
     replacement.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     wrapper.get('.draft-attachments button').element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
