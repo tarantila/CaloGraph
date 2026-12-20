@@ -134,6 +134,42 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(wrapper => wrapper.unmount()); setAuthenticatedIdentity(null); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('Nutrition Expert chat', () => {
+  it('shows live previews, ignores older snapshots, and preserves the next draft', async () => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null, preview_text: 'First', preview_version: 2 }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    const snapshots: RunView[] = [
+      { ...running, preview_text: 'Stale', preview_version: 1 },
+      { ...running, preview_text: 'First **second** <script>unsafe</script>', preview_version: 3 },
+      { ...running, state: 'succeeded', preview_text: null, preview_version: 4, answer: { text: 'Validated final answer' } },
+    ]
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/expert/runs/active-run') return snapshots.shift()!
+      return implementation(path, options)
+    })
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      expect(wrapper.get('.response-preview').attributes('aria-busy')).toBe('true')
+      expect(wrapper.get('.response-preview').text()).toContain('First')
+      await wrapper.get('textarea').setValue('Draft for later')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.get('.response-preview').text()).toContain('First')
+      expect(wrapper.get('.response-preview').text()).not.toContain('Stale')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.get('.response-preview').text()).toContain('second')
+      expect(wrapper.find('.response-preview script').exists()).toBe(false)
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+      expect(delivered).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.find('.response-preview').exists()).toBe(false)
+      expect(wrapper.get('.answer-text').text()).toBe('Validated final answer')
+      expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft for later')
+      expect(delivered).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
   it.each([
     ['de', 'Einstellungen', 'Wähle zuerst einen aktiven KI-Anbieter mit einem Modell in deinen Einstellungen.'],
     ['en', 'settings', 'First select an active AI provider and model in your settings.'],

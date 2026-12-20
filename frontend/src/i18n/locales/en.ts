@@ -280,6 +280,7 @@ const en = {
       credentialUnavailable: 'The configured provider credential is unavailable.',
       providerUnavailable: 'The provider is currently unavailable.',
     },
+    writing: 'The response is being written. The text is provisional.',
     states: { queued: 'Preparing your data …', running: 'Creating the response …', succeeded: 'Completed', failed: 'The request could not be completed. There is no automatic retry.', cancelled: 'Response cancelled. Data already sent cannot be retrieved.', interrupted: 'The request was interrupted. There is no automatic retry.' },
   },
   expertSettings: {

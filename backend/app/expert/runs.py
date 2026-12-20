@@ -70,6 +70,7 @@ from app.expert.gemini_tools import execute_gemini_tool_turns, supports_gemini_n
 from app.expert.openai_tools import execute_openai_tool_turns
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.request_budget import message_json_bytes, request_headroom
+from app.expert.run_preview import RunPreview, clear_run_preview
 from app.expert.subscription_tools import ToolLoopFailure, execute_subscription_tool_turns
 from app.expert.tools import NutritionExpertToolExecutor, ToolResult, tool_catalog
 from app.models import (
@@ -508,6 +509,8 @@ def _run_view(row: ExpertRun, db: Session) -> RunView:
         coverage_start=row.coverage_start,
         coverage_end=row.coverage_end,
         answer=ExpertAnswer.model_validate(row.answer) if row.answer is not None else None,
+        preview_text=row.preview_text if row.state == "running" and row.answer is None else None,
+        preview_version=row.preview_version,
         provider_attempts=attempts,
     )
 
@@ -561,7 +564,8 @@ class ExpertRunService:
         self.db.execute(
             update(ExpertRun)
             .where(ExpertRun.user_id == self.owner.id, ExpertRun.id.in_(expired))
-            .values(state="interrupted", error_code="interrupted", finished_at=_now())
+            .values(state="interrupted", error_code="interrupted", finished_at=_now(),
+                    preview_text=None, preview_epoch=None, preview_version=ExpertRun.preview_version + 1)
             .execution_options(synchronize_session=False)
         )
         self.db.execute(
@@ -1000,6 +1004,7 @@ class ExpertRunService:
                 raise ConnectionProblem("expert-run-not-found", 404, "Anfrage nicht gefunden.")
             if row.state in ACTIVE_STATES:
                 row.state, row.finished_at = "cancelled", _now()
+                clear_run_preview(row)
                 self.db.execute(
                     update(ExpertRunProviderAttempt)
                     .where(
@@ -1061,6 +1066,7 @@ def _failure(owner_id: UUID, run_id: UUID, code: str) -> None:
                     )
                     if row and row.state in ACTIVE_STATES:
                         row.state, row.error_code, row.finished_at = "failed", code, _now()
+                        clear_run_preview(row)
                         db.execute(
                             update(ExpertRunProviderAttempt)
                             .where(
@@ -1160,6 +1166,7 @@ unless supplied; never invent them or unsupported provider health claims.
 def execute_run(owner_id: UUID, run_id: UUID) -> None:
     """Background worker: claim once, build, reauthorize, dispatch once, store."""
     try:
+        preview = RunPreview(owner_id, run_id)
         legacy_plan_connection_id: UUID | None = None
         timezone_snapshot = "UTC"
         previous_check_in_date: date | None = None
@@ -1494,6 +1501,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         execute_call=execute_call, deadline=deadline,
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
+                        preview=preview,
                     )
                 if provider_kind == ProviderKind.OPENAI_API:
                     if api_key is None:
@@ -1573,7 +1581,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     if provider_kind == ProviderKind.CHATGPT_PLAN:
                         result = generate(
                             provider_kind, base_url=base_url, key=key, request=subscription_request,
-                            timeout_seconds=timeout, subscription_grant=legacy_subscription_grant,
+                            timeout_seconds=timeout, subscription_grant=legacy_subscription_grant, preview=preview,
                         )
                     else:
                         result = generate(
@@ -1744,7 +1752,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                                     candidate_kind, base_url=attempt_base_url, key=attempt_key,
                                     request=candidate_request,
                                     timeout_seconds=min(attempt_timeout, remaining),
-                                    subscription_grant=subscription_grant,
+                                    subscription_grant=subscription_grant, preview=preview,
                                 )
                             else:
                                 result = generate(
@@ -1781,6 +1789,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                             attempt.finished_at = _now()
                         if run and run.state == "running":
                             run.state = "queued" if exc.fallback_safe else "failed"
+                            clear_run_preview(run, force_version=True)
                             if not exc.fallback_safe:
                                 run.error_code, run.finished_at = exc.code, _now()
                                 db.execute(
@@ -1799,6 +1808,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         db.commit()
                     if not exc.fallback_safe:
                         raise
+                    preview = RunPreview(owner_id, run_id)
                     continue
         if result is None:
             raise GenerationFailure("provider_unavailable")
@@ -1830,6 +1840,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 .execution_options(populate_existing=True)
             )
             if row and row.state == "running":
+                clear_run_preview(row)
                 if not owner or not owner.is_active:
                     row.state = "cancelled"
                 else:

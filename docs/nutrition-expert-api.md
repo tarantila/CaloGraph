@@ -350,7 +350,8 @@ Opted-in compatible configurations must support function calls and strict struct
 rejection ends the run without an automatic retry or downgrade. Configuration
 and metadata checks do not prove this support. The experimental subscription
 transport does not establish general provider tool capability or live
-compatibility guarantees. Streaming run events remain unimplemented. Data
+compatibility guarantees. ChatGPT-plan generation supports provisional response
+text through the existing run status endpoint. Data
 permissions have the separate contracts described below.
 
 Each completed subscription tool round retains a bounded private continuation tied to its
@@ -813,7 +814,13 @@ turns per conversation, with one queued/running turn per account.
   connection ID and safe status only).
 - `GET /api/v1/expert/runs/{uuid}` reads queued, running, succeeded, failed,
   cancelled or interrupted state. `/events` returns bounded typed state events.
-  Reconnection and polling never trigger generation.
+  Reconnection and polling never trigger generation. While running, the optional
+  `preview_text` contains up to 4,000 characters of provisional answer text and
+  `preview_version` increases when the preview changes or is cleared. These
+  read-only fields never provide validated evidence or conversation history.
+  The completed `answer` remains authoritative and replaces the preview.
+  ChatGPT-plan one-shot and native-tool requests can publish previews. Other
+  providers currently return completed answers only.
 - `PUT /api/v1/expert/runs/{uuid}/cancel` cancels an owned pending run. Before the
   committed dispatch boundary this prevents sending. Afterwards it discards the
   result, but cannot retract data already sent. Conversation/account deletion also

@@ -130,6 +130,10 @@ const provider = computed(() => setup.value?.connection ? t(`accountAISetup.prov
 function successfulAttempt(turn: RunView) {
   return turn.provider_attempts?.find(attempt => attempt.state === 'succeeded' && attempt.winner)
 }
+function displayAttempt(turn: RunView) {
+  return successfulAttempt(turn) ?? (turn.state === 'running'
+    ? turn.provider_attempts?.find(attempt => attempt.state === 'dispatching') : undefined)
+}
 const attachmentNames = computed(() => new Map(
   turns.value.flatMap(turn => turn.attachments ?? []).map(file => [file.id.toLowerCase(), file.file_name]),
 ))
@@ -170,6 +174,11 @@ function mergeTurn(turn: RunView): void {
   const old = turns.value.find(item => item.id === turn.id)
   // A response already in flight must not undo a completed cancellation.
   if (old && !['queued', 'running'].includes(old.state) && ['queued', 'running'].includes(turn.state)) return
+  if (old && ['queued', 'running'].includes(turn.state)) {
+    const oldVersion = old.preview_version ?? 0
+    const newVersion = turn.preview_version ?? 0
+    if (newVersion < oldVersion || (newVersion === oldVersion && old.state === 'running' && turn.state === 'queued')) return
+  }
   turns.value = [...turns.value.filter(item => item.id !== turn.id), turn].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
 }
 function isRunResponse(value: unknown, request: { id: string; conversation: string }): value is RunView {
@@ -186,6 +195,14 @@ async function refreshConversationMetadata(id: string): Promise<void> {
   } catch { /* The persisted conversation can still be reopened later. */ }
 }
 async function scrollToLatest(token = generation): Promise<void> { await nextTick(); if (current(token)) transcript.value?.scrollTo?.({ top: transcript.value.scrollHeight, behavior: 'smooth' }) }
+function nearLatest(): boolean {
+  const element = transcript.value
+  return Boolean(element && element.scrollHeight - element.scrollTop - element.clientHeight < 80)
+}
+async function followLatest(token: number): Promise<void> {
+  await nextTick()
+  if (current(token) && transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
+}
 const MAX_POLL_RETRIES = 8
 function pollOtherRun(run: NonNullable<ExpertSetup['active_run']>, retries = 0): void {
   if (!sessionCurrent()) return
@@ -247,9 +264,10 @@ function poll(turn: RunView, retries = 0): void {
     try {
       const fresh = await api<RunView>(`/expert/runs/${turn.id}`)
       if (!current(token) || !activeLocally()) return
+      const follow = nearLatest()
       mergeTurn(fresh); poll(fresh)
       if (fresh.state === 'succeeded') await refreshConversationMetadata(fresh.conversation_id)
-      if (fresh.answer) await scrollToLatest(token)
+      if (follow && (fresh.answer || fresh.preview_text)) await followLatest(token)
     } catch (failure) {
       if (!current(token) || !activeLocally()) return
       const transient = failure instanceof ApiTransportError
@@ -720,9 +738,13 @@ onBeforeUnmount(() => { disposed = true; generation++; resetFileDrag(); stopPoll
           <div v-if="!turns.length" class="chat-empty"><PhChatCircleText :size="40" aria-hidden="true" /><p>{{ t('expertChat.empty') }}</p><button v-if="conversation.mode === 'analysis'" class="button" :disabled="busy" @click="requestSend('analysis', t('expertChat.analysisPrompt'))">{{ t('expertChat.startAnalysis') }}</button></div>
           <article v-for="turn in turns" :key="turn.id" class="expert-turn">
             <div class="message-row user-message-row"><div class="user-message"><span class="message-author">{{ t('expertChat.you') }}</span><p>{{ turn.message }}</p><ul v-if="turn.attachments?.length" class="sent-attachments"><li v-for="file in turn.attachments" :key="file.id"><PhPaperclip :size="14" aria-hidden="true" />{{ file.file_name }}</li></ul></div><span class="message-avatar user-avatar" aria-hidden="true"><PhUser :size="17" /></span></div>
-            <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ successfulAttempt(turn)?.model_id ?? turn.model_id }}</span></span>
-              <p v-if="(successfulAttempt(turn)?.position ?? 0) > 0" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${successfulAttempt(turn)?.provider_kind ?? turn.provider_kind}`) }) }}</p>
+            <div class="message-row assistant-message-row"><span class="message-avatar expert-avatar" aria-hidden="true"><PhChatCircleText :size="19" /></span><div class="assistant-message"><span class="message-author">Nutrition Expert <span class="expert-subtle">· {{ displayAttempt(turn)?.model_id ?? turn.model_id }}</span></span>
+              <p v-if="(displayAttempt(turn)?.position ?? 0) > 0" class="expert-subtle fallback-provenance">{{ t('providerRouting.usedProvider', { provider: t(`accountAISetup.providers.${displayAttempt(turn)?.provider_kind ?? turn.provider_kind}`) }) }}</p>
               <template v-if="turn.answer"><AssistantText class="answer-text" :text="displayAssistantText(turn.answer.text)" :table-label="t('expertChat.table')" /><template v-if="turn.answer.presentation !== 'narrative'"><AssistantText v-for="(finding, index) in turn.answer.findings" :key="index" class="expert-finding" :text="displayAssistantText(finding.text)" :table-label="t('expertChat.table')" /></template><AssistantText v-for="(item, index) in turn.answer.limitations ?? []" :key="`qualification-${index}`" class="expert-finding" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /><div v-if="turn.answer.follow_up?.length" class="legacy-follow-up"><AssistantText v-for="(item, index) in turn.answer.follow_up" :key="index" :text="displayAssistantText(item)" :table-label="t('expertChat.table')" /></div><div v-if="turn.answer.suggested_messages?.length" class="follow-ups"><button v-for="message in turn.answer.suggested_messages" :key="message" type="button" :disabled="busy || !!active || dictationDraftLocked" @click="useSuggestedMessage(message)">{{ displayAssistantText(message) }}</button></div></template>
+              <div v-else-if="turn.state === 'running' && turn.preview_text" class="response-preview" :aria-busy="true">
+                <div aria-live="off"><AssistantText class="answer-text" :text="displayAssistantText(turn.preview_text)" :table-label="t('expertChat.table')" /></div>
+                <span class="sr-only" role="status">{{ t('expertChat.writing') }}</span>
+              </div>
               <div v-else-if="['queued', 'running'].includes(turn.state)" class="typing-indicator" role="status">
                 <span class="sr-only">{{ t(`expertChat.states.${turn.state}`) }}</span>
                 <span class="typing-dots" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="typing-dot" /></span>
