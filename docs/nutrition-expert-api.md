@@ -695,8 +695,15 @@ interpret the evidence correctly or make accurate claims in its prose. Human
 rubric review remains necessary for semantic quality. Live-provider evaluations
 remain separate, optional, credential-gated and synthetic-only.
 
+The same run tests cover a historical base-target change and the account's
+recorded diet, health notes and intolerances. The target fixture records the same
+energy and protein on both sides of the change, with distinct valid targets, a
+zero and a missing fiber target, and a day without a target. Profile tests check
+the independent profile and health-context permissions, exclusion of another
+account's facts, and unchanged stored facts after execution.
+
 `tests/test_expert_live_evaluations.py` is the optional live counterpart. It
-runs exactly three synthetic cases through the durable run pipeline and one
+runs exactly five synthetic cases through the durable run pipeline and one
 explicitly selected OpenAI API-key, Anthropic, or Gemini connection. Normal
 pytest and CI runs skip it before reading configuration or credential files.
 Enable it only with `CALOGRAPH_EXPERT_LIVE_OPT_IN=1` and explicit values for
@@ -741,6 +748,10 @@ scenarios through real OpenAI API, Anthropic, eligible Gemini 3, and
 OpenAI-compatible LOCAL/GATEWAY tool transports. It verifies scripted native
 continuations, real canonical tool outputs, correlation IDs, durable tool reads,
 and cited run-local evidence after reload, including forged-evidence rejection.
+The historical-target and profile scenarios also exercise the ChatGPT plan
+run path through its scripted subscription turn. Profile-only requests use the
+one-shot adapter, while requests with a tool-enabled domain exercise the native
+loop.
 Provider responses are intercepted at the outbound JSON boundary and use fake
 credentials. These deterministic generations verify transport and evidence
 wiring only; they do not measure prose quality or live model interpretation.
