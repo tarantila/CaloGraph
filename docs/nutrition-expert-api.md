@@ -226,6 +226,11 @@ invalid. These private windows add no reads, change no historical aggregate, and
 are not populated for chat context. The long-term history remains available
 alongside the windows.
 
+Regression tests exercise successive formal analyses through canonical ingestion
+and durable runs, including eight- and forty-day intervals, intervening chats and
+unsuccessful runs, account isolation, and preference-version changes. They inspect
+the outgoing context and persisted evidence using scripted providers.
+
 Each private all-history micronutrient record also reports its own nutrition
 history start/end and calendar span, the count of selected canonical nutrition
 days, each nutrient's recorded-day count and coverage percentage, and its
