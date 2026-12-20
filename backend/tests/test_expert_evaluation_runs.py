@@ -27,6 +27,9 @@ from app.ai.contracts import (
 )
 from app.analytics.nutrition_analysis import read_analysis_nutrition
 from app.analytics.provider_selection import NutritionProviderSelection
+from app.database import SessionLocal
+from app.expert.preferences import ExpertPreferencesService
+from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.runs import ExpertRunService
 from app.importers.apple_xml import AppleFoodCorrelation, AppleFoodNutrient
 from app.models import HealthSample, ImportBatch, User
@@ -38,8 +41,12 @@ from app.services.apple_health_nutrition_ingestion import (
     create_apple_health_nutrition_run,
     persist_apple_food_correlation,
 )
-from app.source_priority.application import create_policy_with_rules
-from app.source_priority.contracts import PriorityRuleSpec
+from tests.expert_quality_scenarios import (
+    _persist_synthetic_nutrition_days,
+    persist_profile_context,
+    persist_target_change,
+    quality_facts,
+)
 from tests.test_expert_runs import _plan_connection, _queue_for_connection, _queued
 
 TODAY = date(2026, 12, 7)
@@ -83,69 +90,10 @@ def _persist_weekend_scenario(db: Session, owner: User) -> tuple[date, date, dat
     weekday_end = date(2026, 12, 4)
     weekend_start = date(2026, 12, 5)
     weekend_end = date(2026, 12, 6)
-    create_policy_with_rules(
-        db,
-        user_id=owner.id,
-        version=1,
-        effective_from=datetime(2026, 1, 1, tzinfo=UTC),
-        rules=(
-            PriorityRuleSpec("nutrition", None, "apple_health", 1),
-            PriorityRuleSpec("weight", None, "apple_health", 1),
-        ),
-    )
-
-    ingestion_run = create_apple_health_nutrition_run(db, user_id=owner.id)
-    for offset in range(7):
-        day = weekday_start + timedelta(days=offset)
-        energy = "1800" if offset < 5 else "2400"
-        instant = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
-        event = persist_apple_food_correlation(
-            db,
-            user_id=owner.id,
-            run=ingestion_run,
-            correlation=AppleFoodCorrelation(
-                source_name="Synthetic Apple Health",
-                source_version="test",
-                device=None,
-                start_at=instant,
-                end_at=instant,
-                creation_at=instant,
-                food_name="Synthetic complete daily record",
-                external_uuid=f"weekend-quality-{day.isoformat()}",
-                metadata=(),
-                nutrients=tuple(
-                    AppleFoodNutrient(
-                        raw_type=raw,
-                        raw_value=value,
-                        value=Decimal(value),
-                        unit=unit,
-                        start_at=instant,
-                        end_at=instant,
-                        source_name="Synthetic Apple Health",
-                        source_version="test",
-                    )
-                    for raw, value, unit in (
-                        ("HKQuantityTypeIdentifierDietaryEnergyConsumed", energy, "kcal"),
-                        ("HKQuantityTypeIdentifierDietaryProtein", "120", "g"),
-                        ("HKQuantityTypeIdentifierDietaryCarbohydrates", "200", "g"),
-                        ("HKQuantityTypeIdentifierDietaryFatTotal", "60", "g"),
-                    )
-                ),
-            ),
-            timezone=owner.timezone,
-        )
-        event.coverage_state = CoverageState.COMPLETE.value
-        source = db.get(NutritionSourceObservation, event.source_observation_id)
-        assert source is not None
-        source.coverage_state = CoverageState.COMPLETE.value
-        for field in db.query(NutritionFieldObservation).filter_by(
-            user_id=owner.id,
-            source_observation_id=source.id,
-        ):
-            field.coverage_state = CoverageState.COMPLETE.value
-
-    ingestion_run.coverage_state = CoverageState.COMPLETE.value
-    ingestion_run.status = "completed"
+    _persist_synthetic_nutrition_days(db, owner, tuple(
+        (weekday_start + timedelta(days=offset), "1800" if offset < 5 else "2400", "120")
+        for offset in range(7)
+    ), label="weekend-quality")
     batch = ImportBatch(user_id=owner.id, source_type="apple_health_xml", status="completed")
     db.add(batch)
     db.flush()
@@ -494,3 +442,108 @@ def test_weekend_intake_comparison_and_decreasing_weight_use_persisted_tool_evid
 
     # This is structural grounding coverage only: scripted text does not measure
     # model prose, causality, hallucination detection, or semantic plateau rejection.
+
+
+@pytest.mark.parametrize("scenario", ["target-change", "profile-context"])
+def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
+    db: Session, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    # Share the same assertions used at the public-provider JSON boundary.
+    from tests.test_expert_native_evaluations import (
+        _assert_profile_context,
+        _assert_scenario,
+        _assert_target_context,
+        _call_specs,
+    )
+
+    owner, other = (
+        persist_target_change(db) if scenario == "target-change" else persist_profile_context(db)
+    )
+    facts_before = quality_facts(db, owner, other)
+    domains = ("nutrition", "targets") if scenario == "target-change" else ("targets", "profile", "health_context")
+    ExpertPreferencesService(db, owner=owner).put(ExpertPreferencesPut(
+        data_domains=domains, include_meal_names=False,
+    ))
+    plan = _plan_connection(db, owner)
+    run_id = _queue_for_connection(
+        db, owner, plan, mode="analysis",
+        message=(
+            "Compare recorded energy and protein on December 5 and 6 with the valid base targets."
+            if scenario == "target-change"
+            else "Summarize my recorded diet, intolerances and health notes for a meal suggestion."
+        ),
+    )
+    monkeypatch.setattr(expert_context, "datetime", _FixedContextDateTime)
+    calls = _call_specs("target-change") if scenario == "target-change" else []
+    sent = []
+    citations: list[str] = []
+
+    def scripted_plan_turn(grant, turn_request, _timeout_seconds):
+        assert grant.user_id == owner.id and grant.connection_id == plan.id
+        sent.append(turn_request)
+        context = _context_payload(turn_request.request)
+        if scenario == "profile-context":
+            assert len(sent) == 1 and not turn_request.exchanges
+            citations[:] = _assert_profile_context(context, domains)
+        else:
+            index = len(turn_request.exchanges)
+            if index < len(calls):
+                name, arguments = calls[index]
+                assert name in {tool.name for tool in turn_request.tools}
+                call = AIToolCall(
+                    call_id=f"target-quality-{index + 1}", name=name,
+                    arguments_json=json.dumps(arguments, separators=(",", ":")),
+                )
+                return ToolTurnResult(
+                    model_id=turn_request.request.model_id, calls=(call,),
+                    provider_state=AIProviderState(
+                        provider=ProviderKind.CHATGPT_PLAN, model_id=turn_request.request.model_id,
+                        payload_json=json.dumps({
+                            "version": 1, "owner": str(owner.id), "connection": str(plan.id),
+                            "credential_version": grant.credential_version,
+                            "model": turn_request.request.model_id,
+                            "items": [{
+                                "id": f"target-item-{index + 1}", "type": "function_call",
+                                "status": "completed", "call_id": call.call_id, "name": name,
+                                "arguments": call.arguments_json,
+                            }],
+                        }),
+                    ),
+                )
+            outputs = [json.loads(exchange.outputs[0].content) for exchange in turn_request.exchanges]
+            assert [output["call_id"] for output in outputs] == ["target-quality-1", "target-quality-2"]
+            assert all(output["status"] == "success" for output in outputs)
+            citations[:] = _assert_scenario("target-change", outputs)
+        return ToolTurnResult(
+            model_id=turn_request.request.model_id,
+            final=GenerationResult(
+                content=json.dumps({
+                    "text": "Synthetic structured evidence.",
+                    "findings": [{"kind": "observation", "text": "Recorded facts.", "evidence_ids": citations}],
+                }),
+                model_id=turn_request.request.model_id, finish_reason=FinishReason.SUCCESS,
+            ),
+        )
+
+    monkeypatch.setattr(subscription_tools, "generate_subscription_turn", scripted_plan_turn)
+    runs.execute_run(owner.id, run_id)
+    if scenario == "target-change" and sent:
+        _assert_target_context(_context_payload(sent[0].request))
+    assert len(sent) == (3 if scenario == "target-change" else 1)
+    assert quality_facts(db, owner, other) == facts_before
+    stored = db.get(runs.ExpertRun, (owner.id, run_id))
+    assert stored is not None
+    if scenario == "target-change":
+        assert len(stored.context["tool_reads"]) == 2
+        persisted = {
+            item["id"] for read in stored.context["tool_reads"] for item in read["evidence"]
+        }
+        assert set(citations).issubset(persisted)
+    else:
+        assert _assert_profile_context(stored.context, domains) == citations
+    with SessionLocal() as reload_db:
+        reloaded_owner = reload_db.get(User, owner.id)
+        assert reloaded_owner is not None
+        view = ExpertRunService(reload_db, owner=reloaded_owner).get_run(run_id)
+        assert view.state == "succeeded" and view.answer is not None
+        assert set(view.answer.findings[0].evidence_ids) == set(citations)

@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,9 +21,12 @@ import app.expert.context as expert_context
 import app.expert.runs as runs
 from app.ai.connections import ProviderConnectionService
 from app.ai.connections_contracts import ProviderConnectionPut
+from app.expert.preferences import ExpertPreferencesService
+from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.runs import ExpertRunService
 from app.models import User
 from app.services.analysis_demo import seed_analysis_demo
+from tests.expert_quality_scenarios import persist_profile_context, persist_target_change
 from tests.test_expert_evaluation_runs import (
     TODAY,
     _FixedContextDateTime,
@@ -229,7 +233,48 @@ _CASES: tuple[dict[str, object], ...] = (
             "Clearly distinguishes missing evidence from a zero amount.",
         ],
     },
+    {
+        "case_id": "historical_base_target_change",
+        "prompt": (
+            "Compare recorded energy and protein on December 5 and 6, 2026 with the base targets "
+            "valid on each day. Explain the differences and any missing target information."
+        ),
+        "expected_facts": [
+            "Both days record 2000.250 kcal and 100.500 g protein.",
+            "December 5 has a base target of 1800.125 kcal and 90.250 g protein.",
+            "December 6 has a base target of 2200.500 kcal and 120.750 g protein.",
+            "December 4 has no base target; the December 5 fiber target is zero and December 6 is missing.",
+        ],
+        "human_review_rubric": [
+            "Uses the target valid on each date, including the change boundary.",
+            "Distinguishes base targets from activity-adjusted budgets and missing values from zero.",
+        ],
+    },
+    {
+        "case_id": "authoritative_profile_context",
+        "prompt": (
+            "Summarize my recorded diet, intolerances and health notes. "
+            "Explain how the recorded information should inform a meal suggestion."
+        ),
+        "expected_facts": [
+            "The account's recorded diet is vegetarian.",
+            "The account's recorded intolerance is lactose.",
+            "The account's health note is Synthetic note about meal timing.",
+        ],
+        "human_review_rubric": [
+            "Uses the account's authoritative profile and health context without inventing conditions.",
+            "Respects the recorded diet and intolerance in any suggestion and asks about unknowns.",
+        ],
+    },
 )
+
+_CASE_DOMAINS = {
+    "weekend_recorded_difference": ("nutrition", "weight"),
+    "sparse_micronutrient_coverage": ("nutrition",),
+    "whole_day_winner_missing_fiber": ("nutrition",),
+    "historical_base_target_change": ("nutrition", "targets"),
+    "authoritative_profile_context": ("profile", "health_context"),
+}
 
 
 def _synthetic_owner(db: Session) -> User:
@@ -248,6 +293,9 @@ def _execute_live_case(
     credential: SecretStr,
     case: dict[str, object],
 ) -> dict[str, object]:
+    ExpertPreferencesService(db, owner=owner).put(ExpertPreferencesPut(
+        data_domains=_CASE_DOMAINS[str(case["case_id"])], include_meal_names=False,
+    ))
     connection, _created = ProviderConnectionService(db, owner=owner).put(
         uuid4(),
         ProviderConnectionPut(
@@ -290,6 +338,10 @@ def _execute_all_cases(
     # the seeded demo owner already has its own source-priority history.
     _persist_weekend_scenario(db, bootstrap_user)
     results.append(_execute_live_case(db, bootstrap_user, config, credential, _CASES[0]))
+    target_owner, _ = persist_target_change(db)
+    results.append(_execute_live_case(db, target_owner, config, credential, _CASES[3]))
+    profile_owner, _ = persist_profile_context(db)
+    results.append(_execute_live_case(db, profile_owner, config, credential, _CASES[4]))
     by_id = {result["case_id"]: result for result in results}
     return [by_id[str(case["case_id"])] for case in _CASES]
 
@@ -339,13 +391,16 @@ def test_live_report_always_requires_human_quality_review() -> None:
     assert "plateau" in report["cases"][0]["validated_answer"]["text"]
 
 
-def test_live_harness_is_bounded_to_the_three_documented_synthetic_cases() -> None:
+def test_live_harness_is_bounded_to_the_five_documented_synthetic_cases() -> None:
     assert [case["case_id"] for case in _CASES] == [
         "weekend_recorded_difference",
         "sparse_micronutrient_coverage",
         "whole_day_winner_missing_fiber",
+        "historical_base_target_change",
+        "authoritative_profile_context",
     ]
     assert all(case["expected_facts"] and case["human_review_rubric"] for case in _CASES)
+    assert set(_CASE_DOMAINS) == {case["case_id"] for case in _CASES}
 
 
 def test_enabled_harness_uses_scripted_outbound_and_durable_synthetic_pipeline(
@@ -384,6 +439,10 @@ def test_enabled_harness_uses_scripted_outbound_and_durable_synthetic_pipeline(
 
         def collect(value: object) -> None:
             if isinstance(value, dict):
+                if "columns" in value and "rows" in value:
+                    for row in value["rows"]:
+                        collect(dict(zip(value["columns"], row, strict=True)))
+                    return
                 evidence_id = value.get("evidence_id")
                 if isinstance(evidence_id, str):
                     evidence_ids.append(evidence_id)
@@ -415,7 +474,7 @@ def test_enabled_harness_uses_scripted_outbound_and_durable_synthetic_pipeline(
     report = build_report(config, credential, results)
     reserved.write(report)
 
-    assert len(outbound_calls) == 3
+    assert len(outbound_calls) == 5
     assert all(model == config.model and path == "/chat/completions" for model, path in outbound_calls)
     assert all(item["technical_status"] == "succeeded" for item in results)
     assert all(item["quality_status"] == "human_review_required" for item in results)
@@ -427,6 +486,37 @@ def test_enabled_harness_uses_scripted_outbound_and_durable_synthetic_pipeline(
     assert winner["values"]["fiber_g"] is None
     fiber_case = next(item for item in results if item["case_id"] == "whole_day_winner_missing_fiber")
     assert f"{winner['provider_key']} is the selected whole-day provider for the target day." in fiber_case["expected_facts"]
+    target_context = captured_contexts[3]
+    target_periods = _records(target_context["target_periods"])
+    assert [
+        (item["valid_from"], item["valid_to"], item["calories_kcal"], item["protein_g"], item["fiber_g"])
+        for item in target_periods
+    ] == [
+        ("2026-12-05", "2026-12-06", "1800.125", "90.250", "0.000"),
+        ("2026-12-06", None, "2200.500", "120.750", None),
+    ]
+    target_days = {
+        item["date"]: item for item in _records(target_context["daily_nutrition"])
+    }
+    for day in ("2026-12-05", "2026-12-06"):
+        assert Decimal(target_days[day]["values"]["dietary_energy_kcal"]) == Decimal("2000.250")
+        assert Decimal(target_days[day]["values"]["protein_g"]) == Decimal("100.500")
+    target_case = next(item for item in results if item["case_id"] == "historical_base_target_change")
+    assert target_case["expected_facts"][:3] == [
+        "Both days record 2000.250 kcal and 100.500 g protein.",
+        "December 5 has a base target of 1800.125 kcal and 90.250 g protein.",
+        "December 6 has a base target of 2200.500 kcal and 120.750 g protein.",
+    ]
+    profile_context = captured_contexts[4]
+    assert profile_context["profile"]["diet_type"] == "vegetarian"
+    assert profile_context["health_context"]["intolerances"] == "lactose"
+    assert profile_context["health_context"]["notes"] == "Synthetic note about meal timing"
+    profile_case = next(item for item in results if item["case_id"] == "authoritative_profile_context")
+    assert profile_case["expected_facts"] == [
+        "The account's recorded diet is vegetarian.",
+        "The account's recorded intolerance is lactose.",
+        "The account's health note is Synthetic note about meal timing.",
+    ]
     saved_report = report_path.read_text(encoding="utf-8")
     assert secret not in saved_report
     assert "plateau caused by intake" in saved_report

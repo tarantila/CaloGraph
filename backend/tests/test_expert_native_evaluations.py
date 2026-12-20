@@ -37,9 +37,17 @@ from app.services.analysis_demo import seed_analysis_demo
 from app.services.apple_health_nutrition_ingestion import apple_health_source_instance_id
 from app.source_priority.application import create_policy_with_rules
 from app.source_priority.contracts import PriorityRuleSpec
+from tests.expert_quality_scenarios import (
+    TARGET_CHANGE_DAY,
+    TARGET_DAY_BEFORE,
+    TARGET_QUERY_START,
+    persist_profile_context,
+    persist_target_change,
+    quality_facts,
+)
 from tests.test_ai_connections import KEY
 from tests.test_analysis_nutrition import _apple_meal
-from tests.test_expert_evaluation_runs import _persist_weekend_scenario
+from tests.test_expert_evaluation_runs import _persist_weekend_scenario, _records
 from tests.test_expert_runs import _queue_for_connection
 
 TODAY = date(2026, 12, 7)
@@ -96,6 +104,9 @@ def _call_specs(scenario: str) -> list[tuple[str, dict[str, str]]]:
         return [("get_nutrient_coverage", {
             "start": "2026-01-01", "end": TODAY.isoformat(), "metric_key": "vitamin_d_ug",
         })]
+    if scenario == "target-change":
+        bounds = {"start": TARGET_QUERY_START.isoformat(), "end": TARGET_CHANGE_DAY.isoformat()}
+        return [("get_nutrition_days", bounds), ("get_target_history", bounds)]
     return [("get_nutrition_days", {"start": "2026-12-06", "end": "2026-12-06"})]
 
 
@@ -194,9 +205,87 @@ def _response_answer(citations: list[str]) -> str:
         "findings": [{
             "kind": "observation", "text": "The recorded values support this observation.",
             "evidence_ids": citations,
-        }],
+        }] if citations else [],
         "limitations": [], "follow_up": [], "conversation_title": None,
     })
+
+
+def _wire_context(protocol: str, payload: dict) -> dict:
+    if protocol == "gemini":
+        texts = [
+            part["text"] for message in payload["contents"] for part in message["parts"]
+            if isinstance(part.get("text"), str)
+        ]
+    else:
+        texts = [
+            message["content"] for message in payload["messages"]
+            if isinstance(message.get("content"), str)
+        ]
+    chunks = [text.partition("\n")[2] for text in texts if text.startswith("CALOGRAPH_CONTEXT ")]
+    assert chunks
+    return json.loads("".join(chunks))
+
+
+def _assert_profile_context(context: dict, domains: tuple[str, ...]) -> list[str]:
+    citations = []
+    if "profile" in domains:
+        assert context["profile"] == {
+            "evidence_id": "profile:current", "gender": None, "age_years": None,
+            "height_cm": None, "diet_type": "vegetarian",
+        }
+        citations.append("profile:current")
+    else:
+        assert context["profile"] is None
+        assert "vegetarian" not in json.dumps(context)
+    if "health_context" in domains:
+        assert context["health_context"] == {
+            "evidence_id": "health_context:current",
+            "notes": "Synthetic note about meal timing", "intolerances": "lactose",
+        }
+        citations.append("health_context:current")
+    else:
+        assert context["health_context"] is None
+        assert "Synthetic note about meal timing" not in json.dumps(context)
+        assert "lactose" not in json.dumps(context)
+    serialized = json.dumps(context)
+    for foreign in ("pescetarian", "Other account synthetic note", "other-account-only"):
+        assert foreign not in serialized
+    return citations
+
+
+def _assert_target_context(context: dict) -> None:
+    periods = _records(context["target_periods"])
+    assert [
+        (item["valid_from"], item["valid_to"], item["calories_kcal"], item["protein_g"], item["fiber_g"])
+        for item in periods
+    ] == [
+        ("2026-12-05", "2026-12-06", "1800.125", "90.250", "0.000"),
+        ("2026-12-06", None, "2200.500", "120.750", None),
+    ]
+    days = {item["date"]: item for item in _records(context["daily_nutrition"])}
+    assert days["2026-12-04"]["target_calories_kcal"] is None
+    assert days["2026-12-04"]["calories_vs_target_kcal"] is None
+    for day, target, difference in (
+        ("2026-12-05", "1800.125", "200.125"),
+        ("2026-12-06", "2200.500", "-200.250"),
+    ):
+        item = days[day]
+        assert Decimal(item["values"]["dietary_energy_kcal"]) == Decimal("2000.250")
+        assert Decimal(item["values"]["protein_g"]) == Decimal("100.500")
+        assert item["target_calories_kcal"] == target
+        assert Decimal(item["calories_vs_target_kcal"]) == Decimal(difference)
+
+
+def _quality_connection(db: Session, owner: User, protocol: str, provider: ProviderKind):
+    model_id = "gemini-3-synthetic-model" if provider == ProviderKind.GEMINI else f"synthetic-{protocol}-model"
+    args: dict[str, object] = {
+        "label": f"Synthetic {protocol} quality provider", "provider_kind": provider.value,
+        "model_id": model_id, "enabled": True, "api_key": KEY,
+    }
+    if provider in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
+        args.update({"base_url": "http://provider.example/v1", "compatible_tools_enabled": True})
+    connection, _ = ProviderConnectionService(db, owner=owner).put(uuid4(), ProviderConnectionPut(**args))
+    return connection
 
 
 def _assert_scenario(scenario: str, outputs: list[dict[str, object]]) -> list[str]:
@@ -230,6 +319,56 @@ def _assert_scenario(scenario: str, outputs: list[dict[str, object]]) -> list[st
         assert Decimal(vitamin_d["mean_recorded"]) == 0
         assert Decimal(vitamin_d["coverage_percent"]) < 100
         citations = [vitamin_d["id"]]
+    elif scenario == "target-change":
+        nutrition = outputs[0]["payload"]
+        days = {item["date"]: item for item in nutrition["days"]}
+        assert days[TARGET_QUERY_START.isoformat()]["provider_key"] is None
+        assert days[TARGET_QUERY_START.isoformat()]["values"]["dietary_energy_kcal"] is None
+        for day in (TARGET_DAY_BEFORE, TARGET_CHANGE_DAY):
+            item = days[day.isoformat()]
+            assert item["provider_key"] == "apple_health"
+            assert Decimal(item["values"]["dietary_energy_kcal"]) == Decimal("2000.250")
+            assert Decimal(item["values"]["protein_g"]) == Decimal("100.500")
+        citations = [item["id"] for item in nutrition["evidence"] if item["metric"] in {
+            "dietary_energy_kcal", "protein_g",
+        }]
+        if len(outputs) > 1:
+            targets = outputs[1]["payload"]
+            assert targets["comparison_basis"] == "base_target_without_activity_credit"
+            assert targets["next_after"] is None
+            assert targets["days"][0] == {"date": TARGET_QUERY_START.isoformat(), "evidence_id": None}
+            before, after = targets["evidence"]
+            assert targets["days"][1:] == [
+                {"date": "2026-12-05", "evidence_id": before["id"]},
+                {"date": "2026-12-06", "evidence_id": after["id"]},
+            ]
+            assert (before["date"], before["valid_from"], before["valid_to"]) == (
+                "2026-12-05", "2026-12-05", "2026-12-06",
+            )
+            assert (after["date"], after["valid_from"], after["valid_to"]) == (
+                "2026-12-06", "2026-12-06", None,
+            )
+            assert (Decimal(before["calories_kcal"]), Decimal(before["protein_g"])) == (
+                Decimal("1800.125"), Decimal("90.250"),
+            )
+            assert (Decimal(after["calories_kcal"]), Decimal(after["protein_g"])) == (
+                Decimal("2200.500"), Decimal("120.750"),
+            )
+            assert Decimal(before["fiber_g"]) == 0 and after["fiber_g"] is None
+            assert before["carbs_g"] is None and after["carbs_g"] is None
+            for target, expected in (
+                (before, (Decimal("200.125"), Decimal("10.250"))),
+                (after, (Decimal("-200.250"), Decimal("-20.250"))),
+            ):
+                values = days[target["date"]]["values"]
+                assert (
+                    Decimal(values["dietary_energy_kcal"]) - Decimal(target["calories_kcal"]),
+                    Decimal(values["protein_g"]) - Decimal(target["protein_g"]),
+                ) == expected
+            citations.extend(item["id"] for item in targets["evidence"])
+        assert citations
+        assert all(item.startswith(("nutrition:tool:", "targets:tool:")) for item in citations)
+        return citations
     else:
         day = outputs[0]["payload"]["days"][0]
         assert day["date"] == "2026-12-06"
@@ -245,7 +384,7 @@ def _assert_scenario(scenario: str, outputs: list[dict[str, object]]) -> list[st
 
 
 @pytest.mark.parametrize("protocol,provider,transport", PROTOCOLS, ids=[item[0] for item in PROTOCOLS])
-@pytest.mark.parametrize("scenario", ["weekend", "micronutrient", "preferred-winner-missing-fiber"])
+@pytest.mark.parametrize("scenario", ["weekend", "micronutrient", "preferred-winner-missing-fiber", "target-change"])
 def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_evidence(
     db: Session,
     user: User,
@@ -256,26 +395,29 @@ def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_e
     transport,
     scenario: str,
 ) -> None:
-    owner = user if scenario == "weekend" else request.getfixturevalue("quality_demo")
+    other = None
+    if scenario == "target-change":
+        owner, other = persist_target_change(db)
+    else:
+        owner = user if scenario == "weekend" else request.getfixturevalue("quality_demo")
+    facts_before = quality_facts(db, owner, other) if other is not None else None
     if scenario == "weekend":
         _persist_weekend_scenario(db, owner)
     if scenario == "preferred-winner-missing-fiber":
         _persist_missing_fiber_data(db, owner)
     monkeypatch.setattr(expert_context, "datetime", _FixedContextDateTime)
-    model_id = "gemini-3-synthetic-model" if provider == ProviderKind.GEMINI else f"synthetic-{protocol}-model"
-    connection_args: dict[str, object] = {
-        "label": f"Synthetic {protocol} quality provider", "provider_kind": provider.value,
-        "model_id": model_id, "enabled": True, "api_key": KEY,
-    }
-    if provider in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
-        connection_args.update({
-            "base_url": "http://provider.example/v1", "compatible_tools_enabled": True,
-        })
-    connection, _ = ProviderConnectionService(db, owner=owner).put(uuid4(), ProviderConnectionPut(**connection_args))
+    connection = _quality_connection(db, owner, protocol, provider)
     ExpertPreferencesService(db, owner=owner).put(ExpertPreferencesPut(
-        data_domains=("nutrition", "weight"), include_meal_names=False,
+        data_domains=("nutrition", "targets") if scenario == "target-change" else ("nutrition", "weight"),
+        include_meal_names=False,
     ))
-    run_id = _queue_for_connection(db, owner, connection, mode="analysis")
+    run_id = _queue_for_connection(
+        db, owner, connection, mode="analysis",
+        message=(
+            "Compare recorded energy and protein on December 5 and 6 with the valid base targets."
+            if scenario == "target-change" else "Summarize my recorded history."
+        ),
+    )
     calls = _call_specs("fiber" if scenario == "preferred-winner-missing-fiber" else scenario)
     requests: list[dict[str, object]] = []
     outputs: list[dict[str, object]] = []
@@ -299,7 +441,7 @@ def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_e
                 }
             assert {name for name, _ in calls}.issubset(offered)
             return _native_response(
-                protocol, calls=[calls[0]] if scenario == "weekend" else calls,
+                protocol, calls=[calls[0]] if scenario in {"weekend", "target-change"} else calls,
             )
         if protocol in {"openai_api", "local", "gateway"}:
             assert payload["messages"][-1]["role"] == "tool"
@@ -308,11 +450,16 @@ def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_e
         else:
             assert payload["contents"][-1]["role"] == "user"
             assert "functionResponse" in payload["contents"][-1]["parts"][0]
-        call_index = len(requests) - 2 if scenario == "weekend" else 0
+        call_index = len(requests) - 2 if scenario in {"weekend", "target-change"} else 0
         output = _tool_output(protocol, payload, call_index)
         assert output["status"] == "success"
         assert output["call_id"] == f"quality-call-{call_index + 1}"
         outputs.append(output)
+        if scenario == "target-change":
+            citations[:] = _assert_scenario(scenario, outputs)
+            if len(outputs) == 1:
+                return _native_response(protocol, calls=[calls[1]], call_offset=1)
+            return _native_response(protocol, answer=_response_answer(citations))
         if scenario == "weekend" and len(requests) == 2:
             comparison_ids = _assert_scenario("weekend", [outputs[0]])
             citations.extend(comparison_ids)
@@ -333,9 +480,15 @@ def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_e
     monkeypatch.setattr(transport, "fetch_provider_json", fake_fetch)
     runs.execute_run(owner.id, run_id)
     outcome = runs.ExpertRunService(db, owner=owner).get_run(run_id)
-    assert len(requests) == (3 if scenario == "weekend" else 2), (outcome.error_code, outputs, citations)
+    if scenario == "target-change" and requests:
+        _assert_target_context(_wire_context(protocol, requests[0]))
+    assert len(requests) == (3 if scenario in {"weekend", "target-change"} else 2), (
+        outcome.error_code, outputs, citations,
+    )
     assert outcome.state == "succeeded", (outcome.error_code, outputs, citations)
     assert outcome.provider_kind == provider
+    if other is not None:
+        assert quality_facts(db, owner, other) == facts_before
     stored = db.get(ExpertRun, (owner.id, run_id))
     assert stored is not None
     snapshots = stored.context["tool_reads"]
@@ -357,6 +510,60 @@ def test_native_quality_scenarios_use_real_context_tools_and_persist_run_local_e
         assert reloaded.state == "succeeded"
         assert reloaded.answer is not None
         assert set(reloaded.answer.findings[0].evidence_ids) == set(citations)
+
+
+@pytest.mark.parametrize("protocol,provider,transport", PROTOCOLS, ids=[item[0] for item in PROTOCOLS])
+@pytest.mark.parametrize("domains", [
+    ("profile", "health_context"), ("profile",), ("health_context",), ("targets",),
+], ids=["both", "profile-only", "health-only", "neither"])
+def test_native_profile_context_respects_consent_and_account_ownership(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    protocol: str,
+    provider: ProviderKind,
+    transport,
+    domains: tuple[str, ...],
+) -> None:
+    owner, other = persist_profile_context(db)
+    facts_before = quality_facts(db, owner, other)
+    monkeypatch.setattr(expert_context, "datetime", _FixedContextDateTime)
+    connection = _quality_connection(db, owner, protocol, provider)
+    ExpertPreferencesService(db, owner=owner).put(ExpertPreferencesPut(
+        data_domains=domains, include_meal_names=False,
+    ))
+    run_id = _queue_for_connection(
+        db, owner, connection, mode="analysis",
+        message="Summarize my recorded diet, intolerances and health notes for a meal suggestion.",
+    )
+    seen: list[dict] = []
+    citations: list[str] = []
+
+    def fake_fetch(_base_url, _path, **kwargs):
+        payload = json.loads(kwargs["request_body"])
+        seen.append(payload)
+        assert len(seen) == 1
+        citations[:] = _assert_profile_context(_wire_context(protocol, payload), domains)
+        return _native_response(protocol, answer=_response_answer(citations))
+
+    # Profile-only runs use the one-shot adapter. The targets-only case exercises
+    # the native adapter with both profile categories disabled.
+    monkeypatch.setattr(generation, "fetch_provider_json", fake_fetch)
+    monkeypatch.setattr(transport, "fetch_provider_json", fake_fetch)
+    runs.execute_run(owner.id, run_id)
+    outcome = ExpertRunService(db, owner=owner).get_run(run_id)
+    assert len(seen) == 1, outcome.error_code
+    assert outcome.state == "succeeded", outcome.error_code
+    assert quality_facts(db, owner, other) == facts_before
+    stored = db.get(ExpertRun, (owner.id, run_id))
+    assert stored is not None
+    assert _assert_profile_context(stored.context, domains) == citations
+    with SessionLocal() as reload_db:
+        reloaded_owner = reload_db.get(User, owner.id)
+        assert reloaded_owner is not None
+        reloaded = ExpertRunService(reload_db, owner=reloaded_owner).get_run(run_id)
+        assert reloaded.state == "succeeded" and reloaded.answer is not None
+        actual = reloaded.answer.findings[0].evidence_ids if citations else ()
+        assert set(actual) == set(citations)
 
 
 @pytest.mark.parametrize("protocol,provider,transport", PROTOCOLS[:3], ids=[item[0] for item in PROTOCOLS[:3]])
