@@ -6770,6 +6770,26 @@
           "title": "Preferences Version",
           "type": "integer"
         },
+        "preview_text": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Provisional response text while the run is active.",
+          "title": "Preview Text"
+        },
+        "preview_version": {
+          "default": 0,
+          "description": "Monotonic version of the provisional response.",
+          "minimum": 0.0,
+          "title": "Preview Version",
+          "type": "integer"
+        },
         "provider_attempts": {
           "default": [],
           "items": {

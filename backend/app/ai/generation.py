@@ -20,6 +20,7 @@ from app.ai.contracts import (
     ProviderUsage,
 )
 from app.ai.outbound import MAX_MEDIA_PROVIDER_REQUEST_BYTES, OutboundError, fetch_provider_json
+from app.ai.stream_preview import PreviewChannel
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure, generate_subscription
 
@@ -90,6 +91,7 @@ def generate(
     request: GenerationRequest,
     timeout_seconds: int,
     subscription_grant: _PrivateSubscriptionGrant | None = None,
+    preview: PreviewChannel | None = None,
 ) -> GenerationResult:
     """Call one selected provider once; caller owns final authorization."""
     if kind not in GENERATION_PROVIDERS:
@@ -98,6 +100,8 @@ def generate(
         if base_url is not None or key is not None or subscription_grant is None:
             raise GenerationFailure("credential_unavailable")
         try:
+            if preview is not None:
+                return generate_subscription(subscription_grant, request, min(timeout_seconds, 60), preview=preview)
             return generate_subscription(subscription_grant, request, min(timeout_seconds, 60))
         except SubscriptionGenerationFailure as exc:
             raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
