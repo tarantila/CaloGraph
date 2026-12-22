@@ -28,7 +28,7 @@ from tests.test_expert_runs import _context, _plan_connection, _queue_for_connec
 
 
 @pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "cancel", "invalid_evidence", "delete", "deactivate"])
+@pytest.mark.parametrize("outcome", ["success", "cancel", "invalid_json", "invalid_evidence", "delete", "deactivate"])
 def test_worker_publishes_only_live_owner_scoped_preview(
     db: Session, user: User, client, monkeypatch, native: bool, outcome: str,
 ):
@@ -53,6 +53,8 @@ def test_worker_publishes_only_live_owner_scoped_preview(
         "findings": ([{"kind": "observation", "text": "Unsupported", "evidence_ids": ["unknown"]}]
                      if outcome == "invalid_evidence" else []),
     }, separators=(",", ":"))
+    if outcome == "invalid_json":
+        raw = '{"text":"First synthetic answer.","findings":'
 
     def status():
         response = client.get(f"/api/v1/expert/runs/{run_id}")
@@ -119,6 +121,8 @@ def test_worker_publishes_only_live_owner_scoped_preview(
                 assert final.state == "cancelled" and final.answer is None
             elif outcome == "invalid_evidence":
                 assert final.state == "failed" and final.error_code == "invalid_evidence" and final.answer is None
+            elif outcome == "invalid_json":
+                assert final.state == "failed" and final.error_code == "invalid_response" and final.answer is None
 
 
 def test_preview_epoch_owner_and_lifecycle_guards(db: Session, user: User):
@@ -154,3 +158,45 @@ def test_preview_epoch_owner_and_lifecycle_guards(db: Session, user: User):
     current = db.get(ExpertRun, (owner_id, run_id))
     assert current is not None and current.preview_text is None
     assert current.preview_epoch is None and current.preview_version > version
+
+
+def test_authorized_fallback_clears_previous_preview_and_rejects_late_writes(db, user, monkeypatch):
+    from app.ai.contracts import FinishReason, GenerationResult
+    from app.ai.generation import GenerationFailure
+    from tests.test_expert_runs import _queued_with_fallback
+
+    owner_id = user.id
+    run_id = _queued_with_fallback(db, user)
+    monkeypatch.setattr(runs, "ContextBuilder", lambda *_a, **_kw: SimpleNamespace(build=lambda _p: _context()))
+    writers = []
+
+    def snapshot():
+        with SessionLocal() as session:
+            row = session.get(ExpertRun, (owner_id, run_id))
+            assert row is not None
+            return row.state, row.preview_text
+
+    def generate(_kind, **kwargs):
+        channel = kwargs["preview"]
+        assert snapshot() == ("running", None)
+        writer = channel.begin()
+        assert writer is not None
+        writers.append(writer)
+        if len(writers) == 1:
+            writer.publish("First provider")
+            assert snapshot() == ("running", "First provider")
+            # Exercise the run's reset contract for an explicitly safe failure.
+            raise GenerationFailure("unavailable", fallback_safe=True)
+        writers[0].publish("Late first provider")
+        assert snapshot() == ("running", None)
+        writer.publish("Second provider")
+        assert snapshot() == ("running", "Second provider")
+        return GenerationResult(
+            content='{"text":"Second provider","findings":[]}',
+            model_id=kwargs["request"].model_id, finish_reason=FinishReason.SUCCESS,
+        )
+
+    monkeypatch.setattr(runs, "generate", generate)
+    db.rollback()
+    runs.execute_run(owner_id, run_id)
+    assert len(writers) == 2 and snapshot() == ("succeeded", None)

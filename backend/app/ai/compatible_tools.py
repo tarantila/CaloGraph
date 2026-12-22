@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from app.ai.contracts import ProviderKind, ToolTurnRequest, ToolTurnResult
 from app.ai.generation import GenerationFailure
 from app.ai.openai_tools import _generate_tool_turn, validate_compatible_tool_continuation
+from app.ai.stream_preview import PreviewChannel
 
 
 def generate_compatible_tool_turn(
@@ -21,6 +22,7 @@ def generate_compatible_tool_turn(
     api_key: SecretStr | None,
     request: ToolTurnRequest,
     timeout_seconds: int,
+    *, preview: PreviewChannel | None = None,
 ) -> ToolTurnResult:
     """Send one local/gateway tool turn through the bounded outbound transport."""
     if type(provider) is not ProviderKind or provider not in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
@@ -37,6 +39,7 @@ def generate_compatible_tool_turn(
         base_url=base_url,
         native=False,
         token_limit_field="max_tokens",
+        preview=preview,
     )
 
 

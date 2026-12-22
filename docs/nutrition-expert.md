@@ -84,8 +84,8 @@ The message box sends with **Enter**; use **Shift+Enter** for a newline. You can
 edit the suggested follow-up questions before sending. While a response is
 running, you can type the next message and attach files to its draft. The files
 are saved in CaloGraph and are included only when you explicitly send the
-next message after the response finishes or you cancel it. ChatGPT-plan responses
-can appear as they are written. This text is provisional until the completed
+next message after the response finishes or you cancel it. Responses can appear
+as they are written. This text is provisional until the completed
 response has been checked and saved. A failed,
 interrupted, or cancelled message can be
 reused as a draft; review it and explicitly send it again. CaloGraph does not

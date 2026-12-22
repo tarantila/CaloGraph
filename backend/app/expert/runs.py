@@ -1513,6 +1513,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         execute_call=execute_call, deadline=deadline,
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
+                        preview=preview,
                     )
                 if provider_kind == ProviderKind.ANTHROPIC:
                     if api_key is None:
@@ -1524,6 +1525,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         execute_call=execute_call, deadline=deadline,
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
+                        preview=preview,
                     )
                 if provider_kind == ProviderKind.GEMINI:
                     if api_key is None:
@@ -1535,6 +1537,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         execute_call=execute_call, deadline=deadline,
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
+                        preview=preview,
                     )
                 if provider_kind in {ProviderKind.LOCAL, ProviderKind.GATEWAY}:
                     if base_url is None:
@@ -1547,6 +1550,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                         execute_call=execute_call, deadline=deadline,
                         data_domains=native_tool_domains,
                         include_meal_names=native_meal_names_enabled,
+                        preview=preview,
                     )
                 raise GenerationFailure("unsupported_provider")
             except ToolLoopFailure as exc:
@@ -1586,7 +1590,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     else:
                         result = generate(
                             provider_kind, base_url=base_url, key=key, request=request,
-                            timeout_seconds=timeout,
+                            timeout_seconds=timeout, preview=preview,
                         )
             else:
                 result = generate(
@@ -1758,7 +1762,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                                 result = generate(
                                     candidate_kind, base_url=attempt_base_url, key=attempt_key,
                                     request=candidate_request,
-                                    timeout_seconds=min(attempt_timeout, remaining),
+                                    timeout_seconds=min(attempt_timeout, remaining), preview=preview,
                                 )
                     else:
                         result = generate(

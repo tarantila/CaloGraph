@@ -264,6 +264,40 @@ class _JsonText:
         return self.text.safe(complete=self.text_complete)
 
 
+class TextDeltaPreview:
+    """Project only provider-classified assistant text, with best-effort writes."""
+
+    def __init__(self, channel: PreviewChannel, private_values: tuple[str, ...]) -> None:
+        self.parser = _JsonText(private_values)
+        self.writer: PreviewWriter | None = None
+        with suppress(Exception):
+            self.writer = channel.begin()
+        self.disabled = False
+        self.last_text = ""
+        self.last_sent = float("-inf")
+
+    def clear(self) -> None:
+        if self.disabled:
+            return
+        self.disabled = True
+        with suppress(Exception):
+            if self.writer is not None:
+                self.writer.clear()
+
+    def observe(self, delta: str) -> None:
+        if self.disabled:
+            return
+        try:
+            value = self.parser.feed(delta)
+            if value and value != self.last_text and time.monotonic() - self.last_sent >= _INTERVAL:
+                self.last_sent, self.last_text = time.monotonic(), value
+                if self.writer is not None:
+                    with suppress(Exception):
+                        self.writer.publish(value)
+        except (ValueError, UnicodeError, RecursionError):
+            self.clear()
+
+
 class SubscriptionTextPreview:
     """Observe validated SSE metadata and project only bound assistant text deltas."""
 
