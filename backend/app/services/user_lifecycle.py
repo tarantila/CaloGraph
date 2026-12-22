@@ -12,6 +12,7 @@ from app.auth.security import hash_account_recovery_token
 from app.models import (
     AccountRecoveryToken,
     ApiToken,
+    ExpertRun,
     MfaRecoveryCode,
     PasskeyCredential,
     RateLimitBucket,
@@ -229,6 +230,11 @@ def _apply_deactivation(db: Session, target: User, changed_at: datetime) -> None
         target.is_active = False
         target.deactivated_at = changed_at
     _revoke_open_recovery_tokens(db, target.id, changed_at)
+    db.execute(
+        update(ExpertRun)
+        .where(ExpertRun.user_id == target.id, ExpertRun.preview_epoch.is_not(None))
+        .values(preview_text=None, preview_epoch=None, preview_version=ExpertRun.preview_version + 1)
+    )
     db.execute(
         update(SubscriptionDeviceAuthorization)
         .where(

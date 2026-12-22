@@ -20,8 +20,19 @@ from app.ai.contracts import (
     ProviderUsage,
 )
 from app.ai.outbound import MAX_MEDIA_PROVIDER_REQUEST_BYTES, OutboundError, fetch_provider_json
+from app.ai.provider_stream import (
+    anthropic_response,
+    fetch_stream_response,
+    gemini_response,
+    openai_response,
+)
+from app.ai.stream_preview import PreviewChannel, TextDeltaPreview
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
-from app.ai.subscription_generation import SubscriptionGenerationFailure, generate_subscription
+from app.ai.subscription_generation import (
+    SubscriptionGenerationFailure,
+    _check_final_private_text,
+    generate_subscription,
+)
 
 GENERATION_PROVIDERS = frozenset({"openai_api", "chatgpt_plan", "anthropic", "gemini", "local", "gateway"})
 
@@ -90,6 +101,7 @@ def generate(
     request: GenerationRequest,
     timeout_seconds: int,
     subscription_grant: _PrivateSubscriptionGrant | None = None,
+    preview: PreviewChannel | None = None,
 ) -> GenerationResult:
     """Call one selected provider once; caller owns final authorization."""
     if kind not in GENERATION_PROVIDERS:
@@ -98,6 +110,8 @@ def generate(
         if base_url is not None or key is not None or subscription_grant is None:
             raise GenerationFailure("credential_unavailable")
         try:
+            if preview is not None:
+                return generate_subscription(subscription_grant, request, min(timeout_seconds, 60), preview=preview)
             return generate_subscription(subscription_grant, request, min(timeout_seconds, 60))
         except SubscriptionGenerationFailure as exc:
             raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
@@ -132,7 +146,7 @@ def generate(
             raise GenerationFailure("invalid_request")
         base_url = "https://generativelanguage.googleapis.com/v1beta"
         headers = {"x-goog-api-key": secret or ""}
-        path = f"/models/{request.model_id}:generateContent"
+        path = f"/models/{request.model_id}:{'streamGenerateContent' if preview is not None else 'generateContent'}"
         payload = {
             "systemInstruction": {"parts": [{"text": request.system_instruction}]},
             "contents": [
@@ -152,26 +166,42 @@ def generate(
         payload = {
             "model": request.model_id,
             "messages": [{"role": "system", "content": request.system_instruction}, *messages],
-            "stream": False,
+            "stream": preview is not None,
             "store": False,
             "max_completion_tokens" if native else "max_tokens": request.max_output_tokens,
         }
+        if preview is not None and kind == ProviderKind.OPENAI_API:
+            payload["stream_options"] = {"include_usage": True}
+    if preview is not None and kind == ProviderKind.ANTHROPIC:
+        payload["stream"] = True
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    media_limit = {"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if any(
+        message.attachments for message in request.messages
+    ) else {}
+    observer: TextDeltaPreview | None = None
+    data: object
     try:
-        data = fetch_provider_json(
-            base_url or "",
-            path,
-            headers=headers,
-            timeout_seconds=min(timeout_seconds, 60),
-            native=native,
-            request_body=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(),
-            **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if any(
-                message.attachments for message in request.messages
-            ) else {}),
-        )
+        if preview is not None:
+            decoder = (
+                anthropic_response if kind == ProviderKind.ANTHROPIC
+                else gemini_response if kind == ProviderKind.GEMINI else openai_response
+            )
+            data, observer = fetch_stream_response(
+                base_url or "", path, headers=headers, timeout_seconds=min(timeout_seconds, 60),
+                native=native, request_body=body, decoder=decoder, preview=preview,
+                private_values=(secret,) if secret else (), **media_limit,
+            )
+        else:
+            data = fetch_provider_json(
+                base_url or "", path, headers=headers, timeout_seconds=min(timeout_seconds, 60),
+                native=native, request_body=body, **media_limit,
+            )
     except OutboundError as exc:
         raise GenerationFailure(
             exc.code, fallback_safe=exc.fallback_safe, status=exc.status,
         ) from None
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise GenerationFailure("invalid_response") from None
     try:
         if not isinstance(data, dict):
             raise ValueError
@@ -212,7 +242,7 @@ def generate(
             reason = choice.get("finish_reason")
             finish = (
                 FinishReason.SUCCESS
-                if reason == "stop"
+                if reason == "stop" and not (observer is not None and choice["message"].get("refusal") is not None)
                 else FinishReason.LENGTH
                 if reason == "length"
                 else FinishReason.REFUSAL
@@ -220,6 +250,10 @@ def generate(
             incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
         if not isinstance(content, str) or not content.strip() or (secret and secret in content):
             raise ValueError
+        if observer is not None:
+            _check_final_private_text(content, (secret,) if secret else ())
+            if finish != FinishReason.SUCCESS:
+                observer.clear()
         return GenerationResult(
             content=content,
             model_id=request.model_id,
@@ -227,6 +261,8 @@ def generate(
             usage=ProviderUsage(input_tokens=_count(incoming), output_tokens=_count(outgoing)),
         )
     except KeyError, IndexError, TypeError, ValueError, AttributeError:
+        if observer is not None:
+            observer.clear()
         raise GenerationFailure("invalid_response") from None
 
 

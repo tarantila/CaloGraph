@@ -23,6 +23,7 @@ from app.ai.outbound import (
     OutboundError,
     fetch_chatgpt_subscription_events,
 )
+from app.ai.stream_preview import PreviewChannel, SubscriptionTextPreview
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_device_contracts import RefreshedSubscriptionGrant, SubscriptionGrant
 from app.ai.subscription_sse import (
@@ -158,6 +159,7 @@ def _validated_grant(grant: _PrivateSubscriptionGrant) -> tuple[str, str, tuple[
 
 def _terminal(
     events: object, private_values: tuple[str, ...], *, strict_output: bool = False,
+    preview: SubscriptionTextPreview | None = None,
 ) -> dict[str, Any]:
     if not hasattr(events, "__iter__"):
         raise ValueError
@@ -252,6 +254,11 @@ def _terminal(
                 raise ValueError
             completed_ids.add(item_id)
             completed_items.append(item)
+        if preview is not None:
+            try:
+                preview.observe(data)
+            except Exception:
+                preview.clear()
         if kind in {"response.completed", "response.incomplete", "response.failed"}:
             if not isinstance(response, dict) or response.get("status") != kind.removeprefix("response."):
                 raise ValueError
@@ -279,6 +286,29 @@ def _terminal(
         if not kind.startswith("response."):
             raise ValueError
     raise ValueError
+
+
+def _check_final_private_text(content: str, private_values: tuple[str, ...]) -> None:
+    """Check joined text and decoded JSON strings as well as individual events."""
+    if _contains_private_value(content, private_values):
+        raise ValueError
+    raw = content.strip()
+    if raw.startswith("```json") and raw.endswith("```"):
+        raw = raw[7:-3].strip()
+
+    def checked_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        if any(_contains_private_value([key, value], private_values) for key, value in pairs):
+            raise SubscriptionGenerationFailure("invalid_response")
+        return dict(pairs)
+
+    try:
+        decoded = json.loads(raw, object_pairs_hook=checked_pairs)
+    except SubscriptionGenerationFailure:
+        raise ValueError from None
+    except (ValueError, RecursionError):
+        return  # The caller validates the response format independently.
+    if _contains_private_value(decoded, private_values):
+        raise ValueError
 
 
 def _result(response: dict[str, Any], model_id: str) -> GenerationResult:
@@ -349,6 +379,7 @@ def generate_subscription(
     grant: _PrivateSubscriptionGrant,
     request: GenerationRequest,
     timeout_seconds: int,
+    *, preview: PreviewChannel | None = None,
 ) -> GenerationResult:
     """Generate once with a caller-authorized private grant; never refreshes it."""
     if (
@@ -391,17 +422,25 @@ def generate_subscription(
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError):
         raise SubscriptionGenerationFailure("invalid_request") from None
 
+    observer = SubscriptionTextPreview(preview, private_values) if preview is not None else None
+    success = False
     try:
         with fetch_chatgpt_subscription_events(
                 access_token, workspace_id, request_body,
             timeout_seconds=timeout_seconds,
         ) as chunks:
             try:
-                terminal = _terminal(decode_subscription_events(chunks), private_values)
-                return _result(terminal, checked_request.model_id)
+                terminal = _terminal(decode_subscription_events(chunks), private_values, preview=observer)
+                result = _result(terminal, checked_request.model_id)
+                _check_final_private_text(result.content, private_values)
+                success = True
+                return result
             except (InvalidSubscriptionEventStream, TypeError, ValueError, RecursionError, UnicodeError):
                 raise SubscriptionGenerationFailure("invalid_response") from None
     except OutboundError as exc:
         raise SubscriptionGenerationFailure(
-            exc.code, fallback_safe=exc.fallback_safe, status=exc.status,
+            exc.code, fallback_safe=exc.fallback_safe and not (observer and observer.saw_text), status=exc.status,
         ) from None
+    finally:
+        if observer is not None and not success:
+            observer.clear()

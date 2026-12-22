@@ -205,6 +205,8 @@ class RunView(ExpertContract):
     coverage_start: date | None
     coverage_end: date | None
     answer: ExpertAnswer | None = Field(repr=False)
+    preview_text: str | None = Field(default=None, max_length=4000, repr=False, description="Provisional response text while the run is active.")
+    preview_version: int = Field(default=0, ge=0, description="Monotonic version of the provisional response.")
     provider_attempts: tuple[ExpertProviderAttemptView, ...] = Field(default=(), max_length=20)
 
 
