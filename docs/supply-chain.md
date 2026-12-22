@@ -31,6 +31,10 @@ forces all development-only callers onto the patched 5.0.12 release for
 CVE-2026-14257 without accepting the unrelated breaking changes proposed by a
 forced general audit rewrite.
 
+The `postcss-selector-parser` override pins development tooling to 7.1.8,
+which fixes CVE-2026-144684 / GHSA-67xj-gfww-g738. Earlier 7.1.x pins,
+including 7.1.6, remain affected by the selector-parsing CPU exhaustion issue.
+
 The `minimatch` override and lockfile resolve 11.0.10 for development tooling.
 CVE-2026-141514 / GHSA-3924-r96c-gp9w affects versions 11.0.6 through
 11.0.9. The previous main manifest and lockfile resolved the affected 11.0.8;
