@@ -292,3 +292,12 @@ def freeze_user_local_day(
         return local_day
 
     return freeze
+
+
+@pytest.fixture(autouse=True)
+def synthetic_stream_for_legacy_provider_mocks(monkeypatch: pytest.MonkeyPatch):
+    """Keep integration tests on synthetic provider responses without network access."""
+    from app.ai import provider_stream
+    from tests.provider_stream_fixtures import synthetic_provider_stream
+
+    monkeypatch.setattr(provider_stream, "fetch_provider_events", synthetic_provider_stream)

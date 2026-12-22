@@ -21,6 +21,7 @@ from app.ai.gemini_tools import (
     validate_gemini_tool_continuation,
 )
 from app.ai.generation import GenerationFailure
+from app.ai.stream_preview import PreviewChannel
 from app.expert.tool_loop import AuthorizeRead, AuthorizeSend, ExecuteCall
 from app.expert.tool_loop import ToolLoopFailure as ToolLoopFailure
 from app.expert.tool_loop import execute_native_tool_turns as execute_native_tool_turns
@@ -49,6 +50,7 @@ def execute_gemini_tool_turns(
     data_domains: Collection[str] = ("nutrition",),
     include_meal_names: bool = False,
     deadline: float | None = None,
+    preview: PreviewChannel | None = None,
 ) -> tuple[GenerationResult, frozenset[str]]:
     """Use owner-bound Gemini continuations with the common bounded executor."""
     tools: tuple[AIToolDefinition, ...] = tool_catalog(
@@ -60,7 +62,7 @@ def execute_gemini_tool_turns(
         try:
             return generate_gemini_tool_turn(
                 owner_id, connection_id, invocation_id, configuration_version,
-                key, turn_request, timeout,
+                key, turn_request, timeout, **({"preview": preview} if preview is not None else {}),
             )
         except GenerationFailure as exc:
             raise ToolLoopFailure(exc.code, fallback_safe=exc.fallback_safe) from None

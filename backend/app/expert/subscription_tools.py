@@ -13,6 +13,7 @@ from app.ai.contracts import (
     ToolTurnRequest,
     ToolTurnResult,
 )
+from app.ai.stream_preview import PreviewChannel
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import SubscriptionGenerationFailure
 from app.ai.subscription_tools import generate_subscription_turn
@@ -100,10 +101,13 @@ def execute_subscription_tool_turns(
     data_domains: Collection[str] = ("nutrition",),
     include_meal_names: bool = False,
     deadline: float | None = None,
+    preview: PreviewChannel | None = None,
 ) -> tuple[GenerationResult, frozenset[str]]:
     """Keep the established ChatGPT grant and transport seam around the shared loop."""
     def send(turn_request: ToolTurnRequest, timeout: int) -> ToolTurnResult:
         try:
+            if preview is not None:
+                return generate_subscription_turn(grant, turn_request, timeout, preview=preview)
             return generate_subscription_turn(grant, turn_request, timeout)
         except SubscriptionGenerationFailure as exc:
             raise ToolLoopFailure(exc.code, fallback_safe=exc.fallback_safe) from None
