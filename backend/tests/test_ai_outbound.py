@@ -780,3 +780,106 @@ def test_expanded_ipv6_allowlist_matches_normalized_connection(monkeypatch: pyte
     assert error.value.code == "unavailable"
     with pytest.raises(ValueError):
         Settings(environment="test", ai_allowed_endpoints=f"{expanded},{compressed}")
+
+
+@pytest.mark.parametrize(("status", "safe"), [(429, True), (503, True), (502, False), (401, False), (302, False)])
+def test_stream_status_is_classified_before_body(local_provider, monkeypatch, status, safe):
+    monkeypatch.setattr(_ResponseHandler, "response_status", status)
+    with pytest.raises(OutboundError) as error, outbound.fetch_provider_events(
+        local_provider, "/chat/completions", headers={"Authorization": "Bearer synthetic"},
+        timeout_seconds=3, native=False, request_body=b"{}",
+    ):
+        pytest.fail("unexpected stream")
+    assert error.value.fallback_safe is safe
+    assert _ResponseHandler.requests_seen == 1
+
+
+def test_stream_uses_pinned_request_and_requires_event_stream(local_provider, monkeypatch):
+    monkeypatch.setattr(_ResponseHandler, "response_headers", {"Content-Type": "text/event-stream; charset=utf-8"})
+    monkeypatch.setattr(_ResponseHandler, "response_body", b'data: {"text":"synthetic"}\n\n')
+    with outbound.fetch_provider_events(
+        local_provider, "/chat/completions", headers={"Authorization": "Bearer synthetic"},
+        timeout_seconds=3, native=False, request_body=b'{"stream":true}',
+    ) as chunks:
+        assert b"".join(chunks) == _ResponseHandler.response_body
+    assert _ResponseHandler.requests_seen == 1
+    assert _ResponseHandler.seen_method == "POST"
+    assert _ResponseHandler.seen_body == b'{"stream":true}'
+    assert _ResponseHandler.seen_headers["accept"] == "text/event-stream"
+    assert _ResponseHandler.seen_headers["accept-encoding"] == "identity"
+    monkeypatch.setattr(_ResponseHandler, "response_headers", {"Content-Type": "application/json"})
+    with pytest.raises(OutboundError, match="invalid response"), outbound.fetch_provider_events(
+        local_provider, "/chat/completions", headers={}, timeout_seconds=3, native=False, request_body=b"{}",
+    ):
+        pytest.fail("unexpected stream")
+
+
+@pytest.mark.parametrize(("base", "path", "native"), [
+    ("https://api.openai.com/v1", "/chat/completions?x=1", True),
+    ("https://api.openai.com/v1", "/messages", True),
+    ("https://api.anthropic.com/v1", "/chat/completions", True),
+    ("https://generativelanguage.googleapis.com/v1beta", "/models/test:streamGenerateContent?alt=sse", True),
+    ("https://generativelanguage.googleapis.com/v1beta", "/models/../test:streamGenerateContent", True),
+    ("https://generativelanguage.googleapis.com/v1beta", "/models/test:generateContent", True),
+    ("https://chatgpt.com/backend-api/codex", "/responses", True),
+    ("http://localhost:1234/v1", "/chat/completions?alt=sse", False),
+])
+def test_stream_path_exceptions_are_fixed_before_dns(monkeypatch, base, path, native):
+    monkeypatch.setattr(outbound, "_resolve", lambda *_a, **_kw: pytest.fail("unexpected DNS"))
+    with pytest.raises(OutboundError) as error, outbound.fetch_provider_events(
+        base, path, headers={}, timeout_seconds=3, native=native, request_body=b"{}",
+    ):
+        pytest.fail("unexpected stream")
+    assert error.value.code == "destination_blocked"
+
+
+def test_stream_gemini_fixed_action_closes_response_and_connection_on_early_exit(monkeypatch):
+    seen = {}
+    class Response:
+        status = 200
+        def getheader(self, name, default=None):
+            return {"Content-Type": "text/event-stream"}.get(name, default)
+        def read1(self, _size):
+            return b"data: {}\n\n"
+        def close(self):
+            seen["response_closed"] = True
+    class Connection:
+        sock = None
+        def __init__(self, endpoint, address, deadline, timeout_seconds):
+            assert endpoint.host == "generativelanguage.googleapis.com"
+            assert str(address.ip) == "1.1.1.1"
+        def putrequest(self, method, path, **_kwargs):
+            seen["request"] = (method, path)
+        def putheader(self, *_args):
+            pass
+        def endheaders(self, _body):
+            pass
+        def getresponse(self):
+            return Response()
+        def close(self):
+            seen["connection_closed"] = True
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("1.1.1.1", 443)),
+    ])
+    monkeypatch.setattr(outbound, "_PinnedHTTPSConnection", Connection)
+    with outbound.fetch_provider_events(
+        "https://generativelanguage.googleapis.com/v1beta", "/models/test:streamGenerateContent",
+        headers={"x-goog-api-key": "synthetic"}, timeout_seconds=3, native=True, request_body=b"{}",
+    ) as chunks:
+        assert next(chunks) == b"data: {}\n\n"
+    assert seen == {"request": ("POST", "/v1beta/models/test:streamGenerateContent?alt=sse"),
+                    "response_closed": True, "connection_closed": True}
+
+
+@pytest.mark.parametrize("headers", [
+    {"Content-Type": "text/event-stream", "Content-Encoding": "gzip"},
+    {"Content-Type": "text/event-stream", "Content-Length": "4194305"},
+    {"Content-Type": "text/event-stream", "Content-Length": "-1"},
+])
+def test_stream_rejects_encoded_or_oversized_responses(local_provider, monkeypatch, headers):
+    monkeypatch.setattr(_ResponseHandler, "response_headers", headers)
+    with pytest.raises(OutboundError) as error, outbound.fetch_provider_events(
+        local_provider, "/chat/completions", headers={}, timeout_seconds=3, native=False, request_body=b"{}",
+    ):
+        pytest.fail("unexpected stream")
+    assert error.value.code == "invalid_response" and not error.value.fallback_safe

@@ -153,6 +153,7 @@ describe('Nutrition Expert chat', () => {
     try {
       expect(wrapper.get('.response-preview').attributes('aria-busy')).toBe('true')
       expect(wrapper.get('.response-preview').text()).toContain('First')
+      expect(wrapper.findAll('.response-preview .typing-dot')).toHaveLength(3)
       await wrapper.get('textarea').setValue('Draft for later')
       await vi.advanceTimersByTimeAsync(700); await flushPromises()
       expect(wrapper.get('.response-preview').text()).toContain('First')
@@ -166,6 +167,85 @@ describe('Nutrition Expert chat', () => {
       expect(wrapper.find('.response-preview').exists()).toBe(false)
       expect(wrapper.get('.answer-text').text()).toBe('Validated final answer')
       expect(wrapper.get('textarea').element).toHaveProperty('value', 'Draft for later')
+      expect(delivered).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each(['failed', 'cancelled', 'interrupted'] as const)('clears provisional text when a run becomes %s', async terminal => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null, preview_text: null, preview_version: 0 }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    const snapshots: RunView[] = [
+      { ...running, preview_text: 'Provisional answer', preview_version: 1 },
+      { ...running, state: terminal, preview_text: null, preview_version: 2 },
+    ]
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => path === '/expert/runs/active-run' ? snapshots.shift()! : implementation(path, options))
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      expect(wrapper.find('.typing-indicator').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.get('.response-preview').text()).toContain('Provisional answer')
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.find('.response-preview').exists()).toBe(false)
+      expect(wrapper.find('.typing-indicator').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Provisional answer')
+      expect(delivered).toHaveLength(0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each([false, true])('follows growing text only when the reader is near the bottom: %s', async nearBottom => {
+    vi.useFakeTimers()
+    conversations = [{ id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' }]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null, preview_text: 'First', preview_version: 1 }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => path === '/expert/runs/active-run'
+      ? { ...running, preview_text: 'First, then more text', preview_version: 2 } : implementation(path, options))
+    const { wrapper } = await mounted('?conversation=conversation-1')
+    try {
+      const transcript = wrapper.get('.expert-transcript').element
+      let scrollTop = nearBottom ? 550 : 100
+      const move = vi.fn((value: number) => { scrollTop = value })
+      Object.defineProperties(transcript, {
+        scrollHeight: { configurable: true, get: () => 1000 },
+        clientHeight: { configurable: true, get: () => 400 },
+        scrollTop: { configurable: true, get: () => scrollTop, set: move },
+      })
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(wrapper.get('.response-preview').text()).toContain('more text')
+      if (nearBottom) expect(move).toHaveBeenCalledWith(1000)
+      else { expect(move).not.toHaveBeenCalled(); expect(scrollTop).toBe(100) }
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each(['account switch', 'conversation navigation', 'unmount'] as const)('discards a delayed preview after %s', async scenario => {
+    vi.useFakeTimers()
+    conversations = [
+      { id: 'conversation-1', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' },
+      { id: 'conversation-2', mode: 'chat', created_at: '2026-11-14T00:00:00Z', updated_at: '2026-11-14T00:00:00Z' },
+    ]
+    const running: RunView = { ...savedRun('active-run', { kind: 'chat', message: 'Synthetic question', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'running', answer: null, preview_text: 'First', preview_version: 1 }
+    turns = [running]
+    const implementation = apiMock.getMockImplementation()!
+    let resolveStatus: ((value: RunView) => void) | undefined
+    apiMock.mockImplementation((path: string, options?: RequestInit) => path === '/expert/runs/active-run'
+      ? new Promise<RunView>(resolve => { resolveStatus = resolve }) : implementation(path, options))
+    const { wrapper, router } = await mounted('?conversation=conversation-1')
+    try {
+      await vi.advanceTimersByTimeAsync(700); await flushPromises()
+      expect(resolveStatus).toBeDefined()
+      if (scenario === 'account switch') {
+        useAuthStore().user = { ...useAuthStore().user!, id: 'different-owner' }
+        setAuthenticatedIdentity('different-owner')
+        await flushPromises()
+      } else if (scenario === 'conversation navigation') {
+        await router.push({ query: { conversation: 'conversation-2' } }); await flushPromises()
+      } else wrapper.unmount()
+      resolveStatus?.({ ...running, preview_text: 'Private delayed preview', preview_version: 2 })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Private delayed preview')
       expect(delivered).toHaveLength(0)
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })

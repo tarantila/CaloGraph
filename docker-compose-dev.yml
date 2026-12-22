@@ -625,6 +625,7 @@ services:
         condition: service_healthy
     networks:
     - e2e-edge
+    - e2e-data
     profiles:
     - e2e
   analysis-acceptance:

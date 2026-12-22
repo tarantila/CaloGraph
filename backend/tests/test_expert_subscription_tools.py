@@ -29,7 +29,7 @@ from app.ai.contracts import (
     ProviderKind,
     ToolTurnResult,
 )
-from app.ai.generation import GenerationFailure
+from app.ai.outbound import OutboundError
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
 from app.ai.subscription_generation import SubscriptionGenerationFailure
@@ -85,7 +85,7 @@ def block_unmocked_openai_transport():
 def _fail_openai_native_turn(calls: list[bool], *, fallback_safe: bool = True):
     def fail(*_args, **_kwargs):
         calls.append(True)
-        raise GenerationFailure("temporary", fallback_safe=fallback_safe)
+        raise OutboundError("unavailable", fallback_safe=fallback_safe)
 
     return fail
 
