@@ -31,6 +31,9 @@ from app.ai.outbound import (
     OutboundError,
     fetch_provider_json,
 )
+from app.ai.provider_stream import anthropic_response, fetch_stream_response
+from app.ai.stream_preview import PreviewChannel, TextDeltaPreview
+from app.ai.subscription_generation import _check_final_private_text
 
 _STATE_LIMIT = 65_536
 _CALL_LIMIT = 4
@@ -263,7 +266,7 @@ def _response(response: object, *, owner_id: UUID, connection_id: UUID, invocati
     return ToolTurnResult(model_id=request.model_id, usage=usage, final=final)
 
 
-def generate_anthropic_tool_turn(owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int, key: SecretStr, request: ToolTurnRequest, timeout_seconds: int) -> ToolTurnResult:
+def generate_anthropic_tool_turn(owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int, key: SecretStr, request: ToolTurnRequest, timeout_seconds: int, *, preview: PreviewChannel | None = None) -> ToolTurnResult:
     """Send one Anthropic Messages API tool turn. Authorization remains with the caller."""
     try:
         if not isinstance(owner_id, UUID) or not isinstance(connection_id, UUID) or not isinstance(invocation_id, UUID) or type(configuration_version) is not int or configuration_version < 1:
@@ -295,7 +298,7 @@ def generate_anthropic_tool_turn(owner_id: UUID, connection_id: UUID, invocation
                 raise ValueError
             messages.append({"role": "assistant", "content": blocks})
             messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": output.call_id, "content": output.content, **({"is_error": True} if output.is_error else {})} for output in exchange.outputs]})
-        payload: dict[str, object] = {"model": generation.model_id, "system": generation.system_instruction, "messages": messages, "max_tokens": generation.max_output_tokens, "tools": [_wire_tool(tool) for tool in checked.tools], "stream": False}
+        payload: dict[str, object] = {"model": generation.model_id, "system": generation.system_instruction, "messages": messages, "max_tokens": generation.max_output_tokens, "tools": [_wire_tool(tool) for tool in checked.tools], "stream": preview is not None}
         if generation.response_schema is not None:
             payload["output_config"] = {"format": {"type": "json_schema", "schema": generation.response_schema.json_schema}}
         if _contains(payload, secret):
@@ -305,8 +308,19 @@ def generate_anthropic_tool_turn(owner_id: UUID, connection_id: UUID, invocation
             raise ValueError
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
         raise GenerationFailure("invalid_request") from None
+    observer: TextDeltaPreview | None = None
+    response: object
     try:
-        response = fetch_provider_json("https://api.anthropic.com/v1", "/messages", headers={"x-api-key": secret, "anthropic-version": "2023-06-01"}, timeout_seconds=min(timeout_seconds, 60), native=True, request_body=body, **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}))
+        headers = {"x-api-key": secret, "anthropic-version": "2023-06-01"}
+        media = {"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}
+        if preview is not None:
+            response, observer = fetch_stream_response(
+                "https://api.anthropic.com/v1", "/messages", headers=headers,
+                timeout_seconds=min(timeout_seconds, 60), native=True, request_body=body,
+                decoder=anthropic_response, preview=preview, private_values=(secret,), **media,
+            )
+        else:
+            response = fetch_provider_json("https://api.anthropic.com/v1", "/messages", headers=headers, timeout_seconds=min(timeout_seconds, 60), native=True, request_body=body, **media)
     except OutboundError as exc:
         raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
     except ValueError:
@@ -316,6 +330,13 @@ def generate_anthropic_tool_turn(owner_id: UUID, connection_id: UUID, invocation
         result = _response(response, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, request=generation, tools=checked.tools, fingerprint=fingerprint, round_index=len(checked.exchanges), secret=secret)
         if {call.call_id for call in result.calls} & {call.call_id for exchange in checked.exchanges for call in exchange.calls}:
             raise ValueError
+        if observer is not None:
+            if result.final is None or result.final.finish_reason != FinishReason.SUCCESS:
+                observer.clear()
+            else:
+                _check_final_private_text(result.final.content, (secret,))
         return result
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
+        if observer is not None:
+            observer.clear()
         raise GenerationFailure("invalid_response") from None

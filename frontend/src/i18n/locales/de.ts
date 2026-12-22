@@ -284,6 +284,7 @@ const de = {
       credentialUnavailable: 'Der konfigurierte Zugang des Anbieters ist nicht verfügbar.',
       providerUnavailable: 'Der Anbieter ist derzeit nicht verfügbar.',
     },
+    writing: 'Die Antwort wird geschrieben. Der Text ist vorläufig.',
     states: { queued: 'Deine Daten werden vorbereitet …', running: 'Die Antwort wird erstellt …', succeeded: 'Abgeschlossen', failed: 'Die Anfrage konnte nicht abgeschlossen werden. Es erfolgt kein automatischer Neuversuch.', cancelled: 'Antwort abgebrochen. Bereits versendete Daten können nicht zurückgeholt werden.', interrupted: 'Die Anfrage wurde unterbrochen. Es erfolgt kein automatischer Neuversuch.' },
   },
   expertSettings: {

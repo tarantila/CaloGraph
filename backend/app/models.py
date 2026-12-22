@@ -552,6 +552,10 @@ class ExpertRun(Base):
             "connection_version >= 1 AND preferences_version >= 1",
             name="ck_expert_runs_versions",
         ),
+        CheckConstraint(
+            "preview_version >= 0 AND (preview_text IS NULL OR length(preview_text) <= 4000)",
+            name="ck_expert_runs_preview",
+        ),
         Index("ix_expert_runs_conversation_created", "user_id", "conversation_id", "created_at", "id"),
         Index(
             "uq_expert_runs_active_owner", "user_id", unique=True,
@@ -578,6 +582,9 @@ class ExpertRun(Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
     context: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     answer: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    preview_text: Mapped[str | None] = mapped_column(Text)
+    preview_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    preview_epoch: Mapped[uuid.UUID | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

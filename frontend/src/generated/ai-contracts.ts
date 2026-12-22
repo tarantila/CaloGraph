@@ -341,6 +341,8 @@ export type RunView = {
   coverage_start: string | null
   coverage_end: string | null
   answer: ExpertAnswer | null
+  preview_text?: string | null
+  preview_version?: number
   provider_attempts?: ReadonlyArray<ExpertProviderAttemptView>
 }
 

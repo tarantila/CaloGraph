@@ -171,7 +171,7 @@ def _install_provider(monkeypatch, provider, clock):
             runs, "generate", lambda *_args, **_kwargs: pytest.fail("unexpected one-shot dispatch"),
         )
 
-        def plan_turn(grant, turn_request, timeout):
+        def plan_turn(grant, turn_request, timeout, **_preview):
             assert grant.user_id and turn_request.tools and not turn_request.exchanges
             assert timeout <= 60
             result = respond(turn_request.request)
