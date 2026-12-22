@@ -28,10 +28,12 @@ from app.ai.outbound import (
     OutboundError,
     fetch_chatgpt_subscription_events,
 )
+from app.ai.stream_preview import PreviewChannel, SubscriptionTextPreview
 from app.ai.subscription_credentials import _PrivateSubscriptionGrant
 from app.ai.subscription_generation import (
     _MODEL_SLUG,
     SubscriptionGenerationFailure,
+    _check_final_private_text,
     _contains_private_value,
     _count,
     _result,
@@ -261,7 +263,10 @@ def _result_usage(response: dict[str, Any]) -> ProviderUsage:
     return ProviderUsage(input_tokens=_count(usage.get("input_tokens")), output_tokens=_count(usage.get("output_tokens")))
 
 
-def generate_subscription_turn(grant: _PrivateSubscriptionGrant, request: ToolTurnRequest, timeout_seconds: int) -> ToolTurnResult:
+def generate_subscription_turn(
+    grant: _PrivateSubscriptionGrant, request: ToolTurnRequest, timeout_seconds: int,
+    *, preview: PreviewChannel | None = None,
+) -> ToolTurnResult:
     """Send exactly one bounded native tool turn; tool calls are returned unexecuted."""
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 60:
         raise SubscriptionGenerationFailure("invalid_request")
@@ -295,13 +300,17 @@ def generate_subscription_turn(grant: _PrivateSubscriptionGrant, request: ToolTu
             raise ValueError
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError):
         raise SubscriptionGenerationFailure("invalid_request") from None
+    observer = SubscriptionTextPreview(preview, private_values) if preview is not None else None
+    success = False
     try:
         with fetch_chatgpt_subscription_events(access_token, workspace_id, body, timeout_seconds=timeout_seconds) as chunks:
             try:
                 response = _terminal(
-                    decode_subscription_events(chunks), private_values, strict_output=True,
+                    decode_subscription_events(chunks), private_values, strict_output=True, preview=observer,
                 )
                 result = _result_turn(response, generation.model_id, grant, checked.tools, private_values)
+                if result.final is not None:
+                    _check_final_private_text(result.final.content, private_values)
                 if any(call.call_id in existing_ids for call in result.calls):
                     raise ValueError
                 prior_item_ids = {
@@ -311,8 +320,16 @@ def generate_subscription_turn(grant: _PrivateSubscriptionGrant, request: ToolTu
                 }
                 if any(item["id"] in prior_item_ids for item in response["output"]):
                     raise ValueError
+                if result.final is None and observer is not None:
+                    observer.clear()
+                success = True
                 return result
             except (InvalidSubscriptionEventStream, TypeError, ValueError, RecursionError, UnicodeError):
                 raise SubscriptionGenerationFailure("invalid_response") from None
     except OutboundError as exc:
-        raise SubscriptionGenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
+        raise SubscriptionGenerationFailure(
+            exc.code, fallback_safe=exc.fallback_safe and not (observer and observer.saw_text), status=exc.status,
+        ) from None
+    finally:
+        if observer is not None and not success:
+            observer.clear()

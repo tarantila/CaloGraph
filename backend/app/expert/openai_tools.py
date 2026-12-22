@@ -17,6 +17,7 @@ from app.ai.contracts import (
 )
 from app.ai.generation import GenerationFailure
 from app.ai.openai_tools import generate_openai_tool_turn, validate_openai_tool_continuation
+from app.ai.stream_preview import PreviewChannel
 from app.expert.tool_loop import (
     AuthorizeRead,
     AuthorizeSend,
@@ -42,13 +43,14 @@ def execute_openai_tool_turns(
     data_domains: Collection[str] = ("nutrition",),
     include_meal_names: bool = False,
     deadline: float | None = None,
+    preview: PreviewChannel | None = None,
 ) -> tuple[GenerationResult, frozenset[str]]:
     """Use owner-bound API continuations with the common bounded executor."""
     def send(turn_request: ToolTurnRequest, timeout: int) -> ToolTurnResult:
         try:
             return generate_openai_tool_turn(
                 owner_id, connection_id, invocation_id, configuration_version,
-                key, turn_request, timeout,
+                key, turn_request, timeout, **({"preview": preview} if preview is not None else {}),
             )
         except GenerationFailure as exc:
             raise ToolLoopFailure(exc.code, fallback_safe=exc.fallback_safe) from None

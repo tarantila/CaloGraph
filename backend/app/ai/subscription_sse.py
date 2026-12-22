@@ -23,7 +23,7 @@ class SubscriptionEvent:
     data: dict[str, object] = field(repr=False)
 
 
-def _lines(chunks: Iterable[bytes]) -> Iterator[str]:
+def _lines(chunks: Iterable[bytes], *, require_complete: bool = False) -> Iterator[str]:
     line = bytearray()
     total = 0
     skip_lf = False
@@ -58,6 +58,8 @@ def _lines(chunks: Iterable[bytes]) -> Iterator[str]:
         line.decode("utf-8")
     except UnicodeDecodeError:
         raise InvalidSubscriptionEventStream from None
+    if require_complete and line:
+        raise InvalidSubscriptionEventStream
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:

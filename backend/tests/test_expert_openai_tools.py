@@ -284,7 +284,7 @@ def test_foreign_api_continuation_is_rejected_before_any_tool_read(
     )
     calls: list[int] = []
 
-    def foreign_turn(_owner, _connection, _invocation, _version, _key, turn_request, _timeout):
+    def foreign_turn(_owner, _connection, _invocation, _version, _key, turn_request, _timeout, **_preview):
         calls.append(1)
         call = AIToolCall(
             call_id="foreign-call", name="get_nutrition_days",

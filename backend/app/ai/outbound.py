@@ -695,6 +695,131 @@ def fetch_chatgpt_subscription_models(access_token: str, workspace_id: str, *, t
 
 
 @contextmanager
+def fetch_provider_events(
+    base_url: str, path: str, *, headers: dict[str, str], timeout_seconds: int,
+    native: bool, request_body: bytes, max_request_bytes: int = MAX_PROVIDER_REQUEST_BYTES,
+) -> Iterator[Iterator[bytes]]:
+    """Stream one provider request over the same pinned destination controls as JSON."""
+    if (
+        type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 60
+        or type(native) is not bool or not isinstance(request_body, bytes)
+        or type(max_request_bytes) is not int
+        or not MAX_PROVIDER_REQUEST_BYTES <= max_request_bytes <= MAX_MEDIA_PROVIDER_REQUEST_BYTES
+        or not 1 <= len(request_body) <= max_request_bytes
+    ):
+        raise OutboundError("destination_blocked")
+    endpoint = _endpoint(base_url)
+    if native:
+        if endpoint.scheme != "https" or endpoint.port != 443:
+            raise OutboundError("destination_blocked")
+        if (
+            (endpoint.base_url == "https://api.openai.com/v1" and path == "/chat/completions")
+            or (endpoint.base_url == "https://api.anthropic.com/v1" and path == "/messages")
+        ):
+            relative = path
+        elif (
+            endpoint.base_url == "https://generativelanguage.googleapis.com/v1beta"
+            and isinstance(path, str)
+            and re.fullmatch(r"/models/[A-Za-z0-9_.-]{1,200}:streamGenerateContent", path)
+        ):
+            _validate_path(path.removesuffix(":streamGenerateContent"))
+            relative = path + "?alt=sse"
+        else:
+            raise OutboundError("destination_blocked")
+    else:
+        if path != "/chat/completions":
+            raise OutboundError("destination_blocked")
+        try:
+            allowed = {_endpoint(item.strip()).base_url for item in settings.ai_allowed_endpoints.split(",") if item.strip()}
+        except OutboundError:
+            raise OutboundError("destination_blocked") from None
+        if endpoint.base_url not in allowed:
+            raise OutboundError("destination_blocked")
+        relative = path
+    _validate_headers(headers)
+    target_path = endpoint.path + relative
+    if len(target_path) > 2500:
+        raise OutboundError("destination_blocked")
+    deadline = time.monotonic() + timeout_seconds
+    addresses = _resolve(endpoint.host, endpoint.port, deadline, timeout_seconds, native=native)
+    if not native and endpoint.scheme == "http" and any(address.ip.is_global for address in addresses):
+        raise OutboundError("destination_blocked")
+    connection: http.client.HTTPConnection
+    if endpoint.scheme == "https":
+        connection = _PinnedHTTPSConnection(endpoint, addresses[0], deadline, timeout_seconds)
+    else:
+        connection = _PinnedHTTPConnection(endpoint, addresses[0], deadline, timeout_seconds)
+    response: http.client.HTTPResponse | None = None
+    try:
+        if time.monotonic() >= deadline:
+            raise OutboundError("timeout", fallback_safe=True)
+        connection.putrequest("POST", target_path, skip_accept_encoding=True)
+        connection.putheader("Accept", "text/event-stream")
+        connection.putheader("Accept-Encoding", "identity")
+        connection.putheader("Connection", "close")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(len(request_body)))
+        for name, value in headers.items():
+            connection.putheader(name, value)
+        connection.endheaders(request_body)
+        response = connection.getresponse()
+        if time.monotonic() >= deadline:
+            raise OutboundError("timeout")
+        status = response.status
+        if status in (401, 403):
+            raise OutboundError("authentication", status=status)
+        if status == 429:
+            raise OutboundError("rate_limited", status=status)
+        if 500 <= status <= 599:
+            raise OutboundError("unavailable", status=status)
+        if status != 200:
+            raise OutboundError("http_error", status=status)
+        encoding = response.getheader("Content-Encoding", "identity").strip().lower()
+        content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+        if encoding not in {"", "identity"} or content_type != "text/event-stream":
+            raise OutboundError("invalid_response", status=status)
+        raw_length = response.getheader("Content-Length")
+        if raw_length is not None and (
+            not raw_length.isascii() or not raw_length.isdecimal() or len(raw_length) > 20
+            or int(raw_length) > 4 * 1024 * 1024
+        ):
+            raise OutboundError("invalid_response", status=status)
+
+        def chunks() -> Iterator[bytes]:
+            assert response is not None
+            total = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OutboundError("timeout", status=status)
+                if connection.sock is not None:
+                    connection.sock.settimeout(min(float(timeout_seconds), remaining))
+                chunk = response.read1(min(16 * 1024, 4 * 1024 * 1024 + 1 - total))
+                if time.monotonic() >= deadline:
+                    raise OutboundError("timeout", status=status)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 4 * 1024 * 1024:
+                    raise OutboundError("invalid_response", status=status)
+                yield chunk
+            if raw_length is not None and total != int(raw_length):
+                raise OutboundError("invalid_response", status=status)
+
+        yield chunks()
+    except OutboundError:
+        raise
+    except TimeoutError:
+        raise OutboundError("timeout") from None
+    except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError):
+        raise OutboundError("unavailable") from None
+    finally:
+        if response is not None:
+            response.close()
+        connection.close()
+
+
+@contextmanager
 def fetch_chatgpt_subscription_events(
     access_token: str, workspace_id: str, request_body: bytes, *, timeout_seconds: int,
 ) -> Iterator[Iterator[bytes]]:

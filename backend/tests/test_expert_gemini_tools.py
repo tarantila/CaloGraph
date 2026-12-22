@@ -489,7 +489,7 @@ def test_foreign_gemini_continuation_is_rejected_before_any_tool_read(
     )
     calls: list[int] = []
 
-    def foreign_turn(owner_id, connection_id, invocation_id, version, _key, turn_request, _timeout):
+    def foreign_turn(owner_id, connection_id, invocation_id, version, _key, turn_request, _timeout, **_preview):
         calls.append(1)
         name = "get_nutrition_days"
         arguments = {"start": "2026-12-06", "end": "2026-12-06"}

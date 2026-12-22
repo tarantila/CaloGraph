@@ -316,7 +316,7 @@ def test_weekend_intake_comparison_and_decreasing_weight_use_persisted_tool_evid
     actual_evidence_ids: list[str] = []
     expected_cited_ids: list[str] = []
 
-    def scripted_plan_turn(grant, turn_request, _timeout_seconds):
+    def scripted_plan_turn(grant, turn_request, _timeout_seconds, **_preview):
         assert grant.user_id == user.id and grant.connection_id == plan.id
         sent.append(turn_request)
         assert "compare_periods" in {tool.name for tool in turn_request.tools}
@@ -478,7 +478,7 @@ def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
     sent = []
     citations: list[str] = []
 
-    def scripted_plan_turn(grant, turn_request, _timeout_seconds):
+    def scripted_plan_turn(grant, turn_request, _timeout_seconds, **_preview):
         assert grant.user_id == owner.id and grant.connection_id == plan.id
         sent.append(turn_request)
         context = _context_payload(turn_request.request)
