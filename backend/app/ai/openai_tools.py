@@ -32,6 +32,9 @@ from app.ai.outbound import (
     _endpoint,
     fetch_provider_json,
 )
+from app.ai.provider_stream import fetch_stream_response, openai_response
+from app.ai.stream_preview import PreviewChannel, TextDeltaPreview
+from app.ai.subscription_generation import _check_final_private_text
 
 _STATE_LIMIT = 65_536
 _CALL_LIMIT = 4
@@ -360,6 +363,7 @@ def _generate_tool_turn(
     base_url: str,
     native: bool,
     token_limit_field: str,
+    preview: PreviewChannel | None = None,
 ) -> ToolTurnResult:
     try:
         if not isinstance(owner_id, UUID) or not isinstance(connection_id, UUID) or not isinstance(invocation_id, UUID) or type(configuration_version) is not int or configuration_version < 1:
@@ -402,7 +406,9 @@ def _generate_tool_turn(
             seen_ids.update(current)
             messages.append(assistant)
             messages.extend({"role": "tool", "tool_call_id": output.call_id, "content": output.content} for output in exchange.outputs)
-        payload: dict[str, object] = {"model": generation.model_id, "messages": messages, "tools": [_openai_tool(tool) for tool in checked.tools], "tool_choice": "auto", "parallel_tool_calls": True, "stream": False, "store": False, token_limit_field: generation.max_output_tokens}
+        payload: dict[str, object] = {"model": generation.model_id, "messages": messages, "tools": [_openai_tool(tool) for tool in checked.tools], "tool_choice": "auto", "parallel_tool_calls": True, "stream": preview is not None, "store": False, token_limit_field: generation.max_output_tokens}
+        if preview is not None and native:
+            payload["stream_options"] = {"include_usage": True}
         if generation.response_schema is not None:
             schema = generation.response_schema
             payload["response_format"] = {"type": "json_schema", "json_schema": {"name": schema.name, "strict": True, "schema": schema.json_schema}}
@@ -413,28 +419,48 @@ def _generate_tool_turn(
             raise ValueError
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError, OutboundError):
         raise GenerationFailure("invalid_request") from None
+    observer: TextDeltaPreview | None = None
+    response: object
     try:
         headers = {"Authorization": f"Bearer {secret}"} if key is not None else {}
-        response = fetch_provider_json(base_url, "/chat/completions", headers=headers, timeout_seconds=min(timeout_seconds, 60), native=native, request_body=body, **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}))
+        media = {"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}
+        if preview is not None:
+            response, observer = fetch_stream_response(
+                base_url, "/chat/completions", headers=headers, timeout_seconds=min(timeout_seconds, 60),
+                native=native, request_body=body, decoder=openai_response, preview=preview,
+                private_values=(secret,) if secret else (), **media,
+            )
+        else:
+            response = fetch_provider_json(base_url, "/chat/completions", headers=headers, timeout_seconds=min(timeout_seconds, 60), native=native, request_body=body, **media)
     except OutboundError as exc:
         raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise GenerationFailure("invalid_response") from None
     try:
         result = _response(response, model_id=generation.model_id, owner_id=owner_id, connection_id=connection_id, invocation_id=invocation_id, configuration_version=configuration_version, fingerprint=fingerprint, round_index=len(checked.exchanges), tools=checked.tools, secret=secret, provider=provider)
         prior_ids = {call.call_id for exchange in checked.exchanges for call in exchange.calls}
         if any(call.call_id in prior_ids for call in result.calls):
             raise ValueError
+        if observer is not None:
+            if result.final is None or result.final.finish_reason != FinishReason.SUCCESS:
+                observer.clear()
+            else:
+                _check_final_private_text(result.final.content, (secret,) if secret else ())
         return result
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
+        if observer is not None:
+            observer.clear()
         raise GenerationFailure("invalid_response") from None
 
 
 def generate_openai_tool_turn(
     owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int, key: SecretStr,
     request: ToolTurnRequest, timeout_seconds: int,
+    *, preview: PreviewChannel | None = None,
 ) -> ToolTurnResult:
     """Send one OpenAI-native tool turn. Authorization remains with the caller."""
     return _generate_tool_turn(
         owner_id, connection_id, invocation_id, configuration_version, key, request, timeout_seconds,
         provider=ProviderKind.OPENAI_API, base_url="https://api.openai.com/v1", native=True,
-        token_limit_field="max_completion_tokens",
+        token_limit_field="max_completion_tokens", preview=preview,
     )
