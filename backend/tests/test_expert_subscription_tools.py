@@ -29,7 +29,7 @@ from app.ai.contracts import (
     ProviderKind,
     ToolTurnResult,
 )
-from app.ai.generation import GenerationFailure
+from app.ai.outbound import OutboundError
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
 from app.ai.subscription_generation import SubscriptionGenerationFailure
@@ -85,7 +85,7 @@ def block_unmocked_openai_transport():
 def _fail_openai_native_turn(calls: list[bool], *, fallback_safe: bool = True):
     def fail(*_args, **_kwargs):
         calls.append(True)
-        raise GenerationFailure("temporary", fallback_safe=fallback_safe)
+        raise OutboundError("unavailable", fallback_safe=fallback_safe)
 
     return fail
 
@@ -140,9 +140,9 @@ def test_assembled_subscription_request_reaches_transport_once(
     original_turn = subscription_adapter.generate_subscription_turn
     original_generate = runs.generate
 
-    def native_turn(grant, turn_request, timeout):
+    def native_turn(grant, turn_request, timeout, **_preview):
         lengths.append(len(turn_request.request.system_instruction))
-        return original_turn(grant, turn_request, timeout)
+        return original_turn(grant, turn_request, timeout, **_preview)
 
     def one_shot(*args, **kwargs):
         lengths.append(len(kwargs["request"].system_instruction))
@@ -241,7 +241,7 @@ def test_native_meal_tool_round_accepts_only_its_actual_evidence(
     )
     provider_turns = []
 
-    def native_turn(grant, turn_request, timeout_seconds):
+    def native_turn(grant, turn_request, timeout_seconds, **_preview):
         provider_turns.append(turn_request)
         assert grant.user_id == user.id and timeout_seconds <= 60
         assert "get_meal_evidence" in {tool.name for tool in turn_request.tools}
@@ -354,7 +354,7 @@ def test_native_nutrient_coverage_tool_round_accepts_only_actual_evidence(
     )
     provider_turns = []
 
-    def native_turn(grant, turn_request, timeout_seconds):
+    def native_turn(grant, turn_request, timeout_seconds, **_preview):
         provider_turns.append(turn_request)
         assert grant.user_id == user.id and timeout_seconds <= 60
         assert "get_nutrient_coverage" in {tool.name for tool in turn_request.tools}
@@ -437,7 +437,7 @@ def test_native_period_summary_round_records_bounded_live_evidence(monkeypatch) 
     grant = _grant()
     sends, authorized = [], []
 
-    def native_turn(grant, request, timeout):
+    def native_turn(grant, request, timeout, **_preview):
         sends.append(request)
         assert "get_period_summary" in {item.name for item in request.tools}
         if len(sends) == 1:
@@ -498,7 +498,7 @@ def test_native_compare_periods_round_uses_fresh_nutrition_tool_and_actual_evide
     grant = _grant()
     sends, authorized = [], []
 
-    def native_turn(grant, request, timeout):
+    def native_turn(grant, request, timeout, **_preview):
         sends.append(request)
         assert "compare_periods" in {item.name for item in request.tools}
         if len(sends) == 1:
@@ -566,7 +566,7 @@ def test_meal_name_preference_change_after_read_prevents_resend_and_persistence(
     monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", execute_and_revoke)
     calls = []
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         calls.append(turn_request)
         assert "get_meal_evidence" in {tool.name for tool in turn_request.tools}
         call = AIToolCall(
@@ -620,7 +620,7 @@ def test_activity_consent_revocation_after_read_prevents_resend_and_persistence(
     monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", execute_and_revoke)
     calls = []
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         calls.append(turn_request)
         assert [tool.name for tool in turn_request.tools] == ["get_activity_history"]
         return _call_turn(grant, turn_request.request.model_id, tool_name="get_activity_history")
@@ -889,7 +889,7 @@ def test_targets_only_subscription_uses_native_tool_and_actual_target_evidence(
     )
     sent = []
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         sent.append(turn_request)
         assert [tool.name for tool in turn_request.tools] == ["get_target_history"]
         assert "historical base-target" in turn_request.request.system_instruction
@@ -1044,7 +1044,7 @@ def test_target_read_revocation_prevents_next_send_and_snapshot(
     monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", read)
     sent = []
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         sent.append(turn_request)
         return _call_turn(grant, turn_request.request.model_id, "get_target_history")
 
@@ -1104,7 +1104,7 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
 
     sent: list[object] = []
 
-    def native_turn(grant, turn_request, timeout_seconds):
+    def native_turn(grant, turn_request, timeout_seconds, **_preview):
         sent.append(turn_request)
         assert grant.user_id == user.id
         assert timeout_seconds <= 60
@@ -1243,7 +1243,7 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
         ]
     )
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         sent.append(turn_request)
         assert [tool.name for tool in turn_request.tools] == (
             ["get_weight_history"] if domains == ("weight",)
@@ -1380,7 +1380,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
         else ["nutrition:tool:1:2026-01-02:protein_g", "activity:tool:2:2026-01-02:active_energy_kcal"]
     )
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         sent.append(turn_request)
         expected_tools = ["get_activity_history"] if domains == ("activity",) else [
             "get_nutrition_days", "get_period_summary", "compare_periods", "get_nutrient_coverage", "get_activity_history",
@@ -1503,7 +1503,7 @@ def test_native_tool_loop_rechecks_authorization_after_first_reply(
             user.timezone = "UTC"
             db.commit()
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         nonlocal sent
         sent += 1
         if sent == 1:
@@ -1541,7 +1541,7 @@ def test_weight_only_native_loop_rechecks_domain_before_read(
     )
     sends = []
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         sends.append(turn_request)
         ExpertPreferencesService(db, owner=user).put(ExpertPreferencesPut(
             data_domains=("targets",), include_meal_names=False,
@@ -1638,7 +1638,7 @@ def test_read_result_is_not_sent_if_authorization_changes_after_tool_read(
     monkeypatch.setattr(runs.NutritionExpertToolExecutor, "execute", read)
     sent = 0
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         nonlocal sent
         sent += 1
         return _call_turn(grant, turn_request.request.model_id, tool_name=tool_name)
@@ -1689,7 +1689,7 @@ def test_route_change_after_first_plan_reply_blocks_tool_read(
     )
     sent = 0
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         nonlocal sent
         sent += 1
         current = AIRoutingService(db, owner=user).get()
@@ -1743,7 +1743,7 @@ def test_native_tool_failure_never_falls_back_after_chain_or_bad_envelope(
     )
     sent = 0
 
-    def native_turn(grant, turn_request, _timeout):
+    def native_turn(grant, turn_request, _timeout, **_preview):
         nonlocal sent
         sent += 1
         if failure == "partial_chain" and sent == 2:
@@ -1801,7 +1801,7 @@ def test_wrong_typed_tool_result_stops_before_another_send(monkeypatch, tool_nam
     grant = _grant()
     sends, reads, authorized_snapshots = [], [], []
 
-    def native_turn(grant, request, timeout):
+    def native_turn(grant, request, timeout, **_preview):
         sends.append(timeout)
         turn = _batch_turn(grant, request.request.model_id, 1, count=1)
         call = turn.calls[0].model_copy(update={"name": tool_name})
@@ -1837,7 +1837,7 @@ def test_three_full_rounds_allow_final_but_never_a_fourth_read_round(monkeypatch
     grant = _grant()
     sends, reads, snapshots = [], [], []
 
-    def native_turn(grant, request, timeout):
+    def native_turn(grant, request, timeout, **_preview):
         sends.append(timeout)
         if final_answer and len(sends) == 4:
             return ToolTurnResult(model_id=request.request.model_id, final=_success())
@@ -1876,7 +1876,7 @@ def test_aggregate_tool_output_cap_prevents_another_send(monkeypatch) -> None:
         "evidence": tuple(item.model_copy(update={"provider_key": provider}) for item in page.evidence),
     })
 
-    def native_turn(grant, request, _timeout):
+    def native_turn(grant, request, _timeout, **_preview):
         sends.append(True)
         return _batch_turn(grant, request.request.model_id, len(sends))
 
@@ -1897,7 +1897,7 @@ def test_inherited_absolute_deadline_bounds_timeout_and_blocks_resend_after_read
     timeouts = []
     monkeypatch.setattr(expert_tools.time, "monotonic", lambda: clock[0])
 
-    def native_turn(grant, request, timeout):
+    def native_turn(grant, request, timeout, **_preview):
         timeouts.append(timeout)
         return _batch_turn(grant, request.request.model_id, 1, count=1)
 

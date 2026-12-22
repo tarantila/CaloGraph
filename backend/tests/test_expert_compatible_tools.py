@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 import app.ai.generation as generation
 import app.ai.openai_tools as api_tools
 import app.ai.outbound as outbound
+import app.ai.provider_stream as provider_stream
 import app.expert.compatible_tools as expert_compatible_tools
 import app.expert.runs as runs
 from app.ai.connections import ProviderConnectionService
@@ -305,18 +306,19 @@ def test_compatible_outbound_policy_is_rechecked_before_followup_send(
         status = 200
 
         def __init__(self) -> None:
-            body = json.dumps({"choices": [{"message": {
+            chunk = {"choices": [{"index": 0, "delta": {
                 "role": "assistant", "content": None,
-                "tool_calls": [{"id": "synthetic-call", "type": "function", "function": {
+                "tool_calls": [{"index": 0, "id": "synthetic-call", "type": "function", "function": {
                     "name": "get_nutrition_days",
                     "arguments": '{"start":"2026-12-06","end":"2026-12-06"}',
                 }}],
-            }, "finish_reason": "tool_calls"}]}).encode()
+            }, "finish_reason": "tool_calls"}]}
+            body = ("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode()
             self.body = body
             self.offset = 0
 
         def getheader(self, name, default=None):
-            return {"Content-Type": "application/json", "Content-Length": str(len(self.body))}.get(name, default)
+            return {"Content-Type": "text/event-stream", "Content-Length": str(len(self.body))}.get(name, default)
 
         def read1(self, size):
             chunk = self.body[self.offset:self.offset + size]
@@ -350,6 +352,7 @@ def test_compatible_outbound_policy_is_rechecked_before_followup_send(
             return None
 
     monkeypatch.setattr(outbound, "_PinnedHTTPConnection", Connection)
+    monkeypatch.setattr(provider_stream, "fetch_provider_events", outbound.fetch_provider_events)
     original_execute = runs.NutritionExpertToolExecutor.execute
 
     def execute_then_remove_allowlist(executor, call):

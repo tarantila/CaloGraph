@@ -32,6 +32,9 @@ from app.ai.outbound import (
     OutboundError,
     fetch_provider_json,
 )
+from app.ai.provider_stream import fetch_stream_response, gemini_response
+from app.ai.stream_preview import PreviewChannel, TextDeltaPreview
+from app.ai.subscription_generation import _check_final_private_text
 
 _STATE_LIMIT = 65_536
 _CALL_LIMIT = 4
@@ -323,6 +326,7 @@ def _response(
 def generate_gemini_tool_turn(
     owner_id: UUID, connection_id: UUID, invocation_id: UUID, configuration_version: int,
     key: SecretStr, request: ToolTurnRequest, timeout_seconds: int,
+    *, preview: PreviewChannel | None = None,
 ) -> ToolTurnResult:
     """Send one Gemini generateContent function-call turn; authorization remains with the caller."""
     try:
@@ -385,12 +389,22 @@ def generate_gemini_tool_turn(
             raise ValueError
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
         raise GenerationFailure("invalid_request") from None
+    observer: TextDeltaPreview | None = None
+    response: object
     try:
-        response = fetch_provider_json(
-            _BASE_URL, f"/models/{generation.model_id}:generateContent",
-            headers={"x-goog-api-key": secret}, timeout_seconds=min(timeout_seconds, 60), native=True,
-            request_body=body, **({"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}),
-        )
+        media = {"max_request_bytes": MAX_MEDIA_PROVIDER_REQUEST_BYTES} if has_media else {}
+        if preview is not None:
+            response, observer = fetch_stream_response(
+                _BASE_URL, f"/models/{generation.model_id}:streamGenerateContent",
+                headers={"x-goog-api-key": secret}, timeout_seconds=min(timeout_seconds, 60), native=True,
+                request_body=body, decoder=gemini_response, preview=preview, private_values=(secret,), **media,
+            )
+        else:
+            response = fetch_provider_json(
+                _BASE_URL, f"/models/{generation.model_id}:generateContent",
+                headers={"x-goog-api-key": secret}, timeout_seconds=min(timeout_seconds, 60), native=True,
+                request_body=body, **media,
+            )
     except OutboundError as exc:
         raise GenerationFailure(exc.code, fallback_safe=exc.fallback_safe, status=exc.status) from None
     except ValueError:
@@ -403,6 +417,13 @@ def generate_gemini_tool_turn(
         prior_ids = {call.call_id for exchange in checked.exchanges for call in exchange.calls}
         if any(call.call_id in prior_ids for call in result.calls):
             raise ValueError
+        if observer is not None:
+            if result.final is None or result.final.finish_reason != FinishReason.SUCCESS:
+                observer.clear()
+            else:
+                _check_final_private_text(result.final.content, (secret,))
         return result
     except (AttributeError, TypeError, ValueError, ValidationError, RecursionError, UnicodeError, OverflowError):
+        if observer is not None:
+            observer.clear()
         raise GenerationFailure("invalid_response") from None
