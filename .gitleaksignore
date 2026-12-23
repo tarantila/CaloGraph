@@ -10,3 +10,6 @@ bbb3875e4c6861ff89598dab4a3f053d64418027:backend/tests/test_privileged_security_
 1acaf8e1f6a84d842ff3cb0bb04d641e99d57ca0:.env.production.example:generic-api-key:104
 # Public YAZIO mobile-app OAuth client credential; internal provider default, not a CaloGraph secret.
 4ae901dbda0a618d371fdad77914ca65270724a9:backend/app/config.py:generic-api-key:28
+# Public deterministic Fernet test key (bytes(range(32))), used only for synthetic
+# cryptography 50.0.2 interoperability fixtures; never a deployment credential.
+b8baad537b97bd4360514ff4be0da6226a26d352:backend/tests/fixtures/credential_crypto_v50.json:generic-api-key:3

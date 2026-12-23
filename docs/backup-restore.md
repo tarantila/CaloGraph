@@ -59,7 +59,13 @@ The recovery section reports two independent checks:
 <a id="3"></a>
 ## 3. Create recipients and schedule automation
 
-Install `age` on a trusted administration system and create a dedicated key:
+Install `age` 1.4 or newer on a trusted administration system and create a
+dedicated key. Use a compatible version on recovery systems: [`age-keygen`
+1.4](https://github.com/FiloSottile/age/releases/tag/v1.4.0) creates native
+post-quantum identities by default, which require
+[age 1.3 or newer](https://github.com/FiloSottile/age/releases/tag/v1.3.0)
+for decryption. Updating the backup image does not regenerate existing
+recipients or identities.
 
 ```bash
 install -d -m 700 /example/private
