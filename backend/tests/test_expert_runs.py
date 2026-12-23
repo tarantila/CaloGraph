@@ -137,7 +137,7 @@ def _queued_with_fallback(db: Session, owner: User) -> UUID:
         policy_version=CONSENT_POLICY_VERSION,
     ))
     routing = AIRoutingService(db, owner=owner).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=owner).get().configuration_version,
         entries=(
             AIRoutingEntryPut(connection_id=primary.id, enabled=True),
             AIRoutingEntryPut(connection_id=backup_id, enabled=True),
@@ -794,7 +794,7 @@ def test_subscription_preparation_tolerates_shared_read_contention(
     route_version = None
     if routed:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
         ))
         route_version = route.configuration_version
@@ -1026,7 +1026,7 @@ def test_subscription_fallback_uses_each_connections_grant_only_after_safe_failu
             policy_version=CONSENT_POLICY_VERSION,
         ))
     routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(
             AIRoutingEntryPut(connection_id=primary.id, enabled=True),
             AIRoutingEntryPut(connection_id=backup.id, enabled=True),
@@ -1073,7 +1073,7 @@ def test_plan_fallback_without_its_own_consent_is_never_prepared_or_sent(
     _conversation, _api_payload, api = _prepare(db, user)
     plan = _plan_connection(db, user)
     routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(
             AIRoutingEntryPut(connection_id=api.id, enabled=True),
             AIRoutingEntryPut(connection_id=plan.id, enabled=True),
@@ -1124,7 +1124,7 @@ def test_missing_plan_consent_does_not_block_a_later_authorized_provider(
         policy_version=CONSENT_POLICY_VERSION,
     ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, plan, final)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
@@ -1185,15 +1185,17 @@ def test_opted_in_route_falls_back_only_after_safe_failure(
             ),
         )
         assert backup_consent.state == "active"
+    previous_version = AIRoutingService(db, owner=user).get().configuration_version
     routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=previous_version,
         entries=(
             AIRoutingEntryPut(connection_id=primary.id, enabled=True),
             AIRoutingEntryPut(connection_id=backup_id, enabled=True),
         ),
     ))
-    assert routed.configuration_version == 1
-    payload = payload.model_copy(update={"routing_configuration_version": 1})
+    # Both newly configured connections are already enrolled in this order.
+    assert routed.configuration_version == previous_version
+    payload = payload.model_copy(update={"routing_configuration_version": routed.configuration_version})
     run_id = uuid4()
     created, is_new = runs.ExpertRunService(db, owner=user).put_run(conversation_id, run_id, payload)
     assert is_new and len(created.provider_attempts) == 2
@@ -1271,14 +1273,14 @@ def test_opted_in_route_revalidates_before_each_backup_dispatch(
             policy_version=CONSENT_POLICY_VERSION,
         ),
     )
-    AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+    routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(
             AIRoutingEntryPut(connection_id=primary.id, enabled=True),
             AIRoutingEntryPut(connection_id=backup_id, enabled=True),
         ),
     ))
-    payload = payload.model_copy(update={"routing_configuration_version": 1})
+    payload = payload.model_copy(update={"routing_configuration_version": routed.configuration_version})
     run_id = uuid4()
     runs.ExpertRunService(db, owner=user).put_run(conversation_id, run_id, payload)
     monkeypatch.setattr(
@@ -1329,7 +1331,7 @@ def test_interrupted_opted_in_attempt_is_reaped_and_never_replayed(
 
     conversation_id, payload, primary = _prepare(db, user)
     routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=primary.id, enabled=True),),
     ))
     run_id = uuid4()
@@ -1396,8 +1398,8 @@ def test_fallback_candidate_without_attachment_scope_is_never_called(
         conversation_id, attachment_id, name="synthetic.pdf", media_type="application/pdf",
         data=b"%PDF-1.4\n% synthetic test fixture only\n%%EOF",
     )
-    AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+    routed = AIRoutingService(db, owner=user).put(AIRoutingPut(
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(
             AIRoutingEntryPut(connection_id=primary.id, enabled=True),
             AIRoutingEntryPut(connection_id=backup_id, enabled=True),
@@ -1406,7 +1408,7 @@ def test_fallback_candidate_without_attachment_scope_is_never_called(
     payload = payload.model_copy(update={
         "consent_id": primary_consent.id,
         "attachment_ids": (attachment_id,),
-        "routing_configuration_version": 1,
+        "routing_configuration_version": routed.configuration_version,
     })
     run_id = uuid4()
     runs.ExpertRunService(db, owner=user).put_run(conversation_id, run_id, payload)

@@ -82,7 +82,8 @@ def test_enabled_model_requires_current_credentials_and_explicit_fresh_catalog(
     configured = service.put(connection.id, payload)
     assert configured.enabled and configured.model_id == "gpt-next"
     assert configured.configuration_version == 2 and configured.has_credential
-    assert db.get(AIActiveConnection, user.id) is None
+    active = db.get(AIActiveConnection, user.id)
+    assert active is not None and active.connection_id == connection.id
     assert subscription_credential_ready(db, user.id, connection.id)
 
 
@@ -200,3 +201,31 @@ def test_subscription_configuration_endpoint_requires_session_csrf_and_owner(
     response = client.put(path, json={**body, "user_id": str(user.id)}, headers={"X-CSRF-Token": csrf})
     assert response.status_code == 422
     assert client.put(path, json=body, headers={"X-CSRF-Token": csrf}).status_code == 200
+
+
+def test_first_verified_plan_enrolls_but_explicit_routing_off_survives_model_changes(
+    db: Session, user: User,
+) -> None:
+    from app.ai.routing import AIRoutingService
+    from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
+
+    connection = _plan(db, user)
+    service = SubscriptionConfigurationService(db, owner=user)
+    routing = AIRoutingService(db, owner=user)
+    assert routing.get().primary_connection_id is None
+    _ready(db, user, connection)
+    _check(db, user, connection)
+    service.put(connection.id, SubscriptionConfigurationPut(
+        configuration_version=1, model_id="gpt-next", enabled=True,
+    ))
+    current = routing.get()
+    assert current.primary_connection_id == connection.id
+    routing.put(AIRoutingPut(expected_configuration_version=current.configuration_version, entries=(
+        AIRoutingEntryPut(connection_id=connection.id, enabled=False),
+    )))
+    _check(db, user, connection, model="gpt-other")
+    service.put(connection.id, SubscriptionConfigurationPut(
+        configuration_version=2, model_id="gpt-other", enabled=True,
+    ))
+    assert routing.get().primary_connection_id is None
+    assert not routing.get().entries[0].enabled

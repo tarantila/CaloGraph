@@ -83,38 +83,27 @@ class AISettingsService:
                     raise ConnectionProblem("ai-connection-not-enabled", 422, "Bitte eine aktivierte verfügbare Verbindung wählen.")
                 if connection.configuration_version != payload.configuration_version:
                     raise ConnectionProblem("ai-configuration-changed", 409, "Die Verbindung wurde geändert. Bitte neu laden.")
-            if self._db.get(AIRoutingConfiguration, self._owner.id, populate_existing=True) is not None:
-                current = AIRoutingService(self._db, owner=self._owner).get(_operation_locked=True)
-                ordered = list(current.entries)
-                if payload.active_connection_id is None:
-                    changed = [AIRoutingEntryPut(connection_id=item.connection_id, enabled=False) for item in ordered]
-                else:
-                    chosen = next((item for item in ordered if item.connection_id == payload.active_connection_id), None)
-                    if chosen is None:
-                        raise ConnectionProblem("ai-routing-connections-changed", 409, "Die Verbindungen haben sich geändert. Bitte neu laden.")
-                    ordered.remove(chosen)
-                    ordered.insert(0, chosen)
-                    changed = [
-                        AIRoutingEntryPut(
-                            connection_id=item.connection_id,
-                            enabled=item.connection_id == payload.active_connection_id,
-                        ) for item in ordered
-                    ]
-                AIRoutingService(self._db, owner=self._owner).put(
-                    AIRoutingPut(
-                        expected_configuration_version=current.configuration_version,
-                        entries=tuple(changed),
-                    ),
-                    _operation_locked=True,
-                )
-                return self.get(_operation_locked=True)
-            row = self._db.get(AIActiveConnection, self._owner.id, populate_existing=True)
+            current = AIRoutingService(self._db, owner=self._owner).get(_operation_locked=True)
+            ordered = list(current.entries)
             if payload.active_connection_id is None:
-                if row is not None:
-                    self._db.delete(row)
-            elif row is None:
-                self._db.add(AIActiveConnection(user_id=self._owner.id, connection_id=payload.active_connection_id))
+                changed = [AIRoutingEntryPut(connection_id=item.connection_id, enabled=False) for item in ordered]
             else:
-                row.connection_id = payload.active_connection_id
-            self._db.commit()
+                chosen = next((item for item in ordered if item.connection_id == payload.active_connection_id), None)
+                if chosen is None:
+                    raise ConnectionProblem("ai-routing-connections-changed", 409, "Die Verbindungen haben sich geändert. Bitte neu laden.")
+                ordered.remove(chosen)
+                ordered.insert(0, chosen)
+                changed = [
+                    AIRoutingEntryPut(
+                        connection_id=item.connection_id,
+                        enabled=item.connection_id == payload.active_connection_id,
+                    ) for item in ordered
+                ]
+            AIRoutingService(self._db, owner=self._owner).put(
+                AIRoutingPut(
+                    expected_configuration_version=current.configuration_version,
+                    entries=tuple(changed),
+                ),
+                _operation_locked=True,
+            )
             return self.get(_operation_locked=True)

@@ -110,5 +110,10 @@ class SubscriptionConfigurationService:
                         AIActiveConnection.user_id == self.owner.id,
                         AIActiveConnection.connection_id == connection_id,
                     ))
+            if payload.enabled:
+                from app.ai.routing import AIRoutingService
+
+                self.db.flush()
+                AIRoutingService(self.db, owner=self.owner).enable_new_ready_connection(connection)
             self.db.commit()
             return ProviderConnectionService(self.db, owner=self.owner)._view(connection)

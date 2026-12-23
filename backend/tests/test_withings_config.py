@@ -16,6 +16,23 @@ def test_withings_configuration_has_no_global_oauth_credentials() -> None:
     assert not hasattr(configured, "withings_client_secret")
 
 
+def test_scheduled_withings_defaults_and_window_overlap() -> None:
+    configured = Settings(_env_file=None, environment="test", withings_enabled=True)
+    assert configured.withings_scheduler_enabled
+    assert configured.withings_sync_interval_hours == 24
+    assert configured.withings_sync_days == 7
+    assert configured.withings_scheduler_poll_seconds == 60
+    with pytest.raises(ValidationError, match="WITHINGS_SYNC_DAYS"):
+        Settings(
+            _env_file=None, environment="test", withings_enabled=True,
+            withings_sync_interval_hours=168, withings_sync_days=7,
+        )
+    Settings(
+        _env_file=None, environment="test", withings_enabled=False,
+        withings_sync_interval_hours=168, withings_sync_days=7,
+    )
+
+
 @pytest.mark.parametrize(
     "redirect_uri",
     (

@@ -32,7 +32,7 @@ def _queued_fallback(db: Session, user: User):
 
     conversation, payload, connection = _prepare(db, user)
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
     ))
     identifier = uuid4()

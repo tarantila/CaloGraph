@@ -73,6 +73,14 @@ from an IP address (IPv6 is grouped by `/64`) and failed attempts for a
 pseudonymized account identifier. Expired buckets are removed by the scheduler.
 Redis and a general-purpose background queue are deliberately omitted. The
 single YAZIO scheduler checks for due connections at a configurable interval.
+Withings scheduling runs in the backend lifespan when both
+`WITHINGS_ENABLED` and `WITHINGS_SCHEDULER_ENABLED` are true. A dedicated
+PostgreSQL advisory lock elects one backend worker across instances. Losing
+leadership stops new work; an in-progress account sync finishes under the
+existing account operation lock. The YAZIO scheduler never runs Withings.
+Each due Withings account uses its own timezone for the rolling local-day
+window. Failures are isolated per account and the next attempt observes the
+configured interval.
 The same hourly maintenance cycle removes revoked sessions and sessions beyond
 their server-side idle or absolute lifetime. Internet-facing sessions use a
 host-only secure cookie; development retains a separate non-prefixed localhost

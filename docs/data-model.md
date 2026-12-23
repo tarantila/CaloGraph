@@ -11,6 +11,9 @@
 - `ai_provider_connections`: per-user AI provider configuration, keyed by the
   composite primary key `(user_id, id)`; model, endpoint, enablement, timeout,
   and configuration version are stored separately from credentials.
+  `routing_initialized` records whether initial setup or an explicit routing
+  choice has been completed. The first usable configuration joins the routing
+  order automatically; later edits preserve explicit disabled choices.
   `ai_provider_credentials` stores only encrypted key bytes and uses the
   composite key `(user_id, connection_id)` as a cascading foreign key to the
   owning connection, preventing credentials from crossing user boundaries.
@@ -38,6 +41,11 @@
 - `ai_active_connections`: one optional active AI connection per account. Both
   account and composite connection foreign keys cascade deletion. Disabling the
   selected connection clears this preference in the same transaction.
+- `ai_routing_configurations` and `ai_routing_entries`: versioned account-local
+  provider order and independent activation choices. Configuration and initial
+  enrollment are serialized under the account operation lock. Activation does
+  not grant permission to transfer data; each destination still needs its own
+  matching consent.
 - `ai_consents`: immutable, versioned data permissions scoped to an account and
   provider connection, purpose, data domains, optional meal names and history
   scope. Each resource snapshots the provider, model, endpoint and connection

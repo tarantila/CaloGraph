@@ -2,15 +2,40 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import delete, event
 from sqlalchemy.orm import Session
 
 from app.ai.connections import ConnectionProblem, ProviderConnectionService
 from app.ai.preferences import AISettingsPut, AISettingsService
 from app.database import SessionLocal
-from app.models import User
+from app.models import AIRoutingConfiguration, AIRoutingEntry, User
 from app.services.user_operation_lock import UserOperationBusy
 from tests.test_ai_connections import KEY, login, payload
+
+
+@pytest.mark.parametrize("choose_other", [False, True])
+def test_legacy_selection_preserves_explicit_off_after_configuration_edit(
+    db: Session, user: User, choose_other: bool,
+) -> None:
+    connections = ProviderConnectionService(db, owner=user)
+    first, _ = connections.put(uuid4(), payload(api_key=KEY, enabled=True))
+    second, _ = connections.put(uuid4(), payload(api_key=KEY, enabled=True))
+    # Simulate the legacy selection path before a persisted routing policy.
+    db.execute(delete(AIRoutingEntry).where(AIRoutingEntry.user_id == user.id))
+    db.execute(delete(AIRoutingConfiguration).where(AIRoutingConfiguration.user_id == user.id))
+    for record in (connections._record(first.id), connections._record(second.id)):
+        assert record is not None
+        record.routing_initialized = False
+    db.commit()
+    service = AISettingsService(db, owner=user)
+    selected = second.id if choose_other else None
+    service.put(AISettingsPut(
+        active_connection_id=selected,
+        configuration_version=second.configuration_version if choose_other else None,
+    ))
+    connections.put(first.id, payload(api_key=KEY, enabled=True, model_id="edited-model"))
+    assert service.get().active_connection_id == selected
+    assert connections._record(first.id).routing_initialized is True
 
 
 def test_selection_is_account_local_idempotent_and_cleared_when_disabled_or_deleted(db: Session, user: User) -> None:
@@ -21,7 +46,7 @@ def test_selection_is_account_local_idempotent_and_cleared_when_disabled_or_dele
     service = AISettingsService(db, owner=user)
     identifier = uuid4()
     connection, _ = connections.put(identifier, payload(api_key=KEY, enabled=True))
-    assert service.get().active_connection_id is None
+    assert service.get().active_connection_id == identifier
     selection = AISettingsPut(active_connection_id=identifier, configuration_version=connection.configuration_version)
     first = service.put(selection)
     assert service.put(selection) == first
@@ -97,7 +122,7 @@ def test_selection_read_blocks_concurrent_delete_until_snapshot_is_returned(
 
     def delete_after_selection_read(state):
         nonlocal attempted
-        if attempted or not state.is_select or "ai_active_connections" not in str(state.statement):
+        if attempted or not state.is_select or "ai_routing_configurations" not in str(state.statement):
             return state.invoke_statement()
         # Hold the reader's snapshot while another session tries to delete the
         # selection. The shared operation must reject that writer until the

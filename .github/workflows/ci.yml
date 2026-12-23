@@ -195,24 +195,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify project versions
-        shell: bash
         run: |
-          backend_version=$(awk -F'"' \
-            '$1 ~ /^version = / {print $2; exit}' backend/pyproject.toml)
-          frontend_version=$(awk -F'"' \
-            '$2 == "version" {print $4; exit}' frontend/package.json)
-          if [[ -z "$backend_version" || -z "$frontend_version" ]] \
-            || [[ "$backend_version" != "$frontend_version" ]]; then
-            printf \
-              'Backend-/Frontend-Version stimmen nicht überein: backend=%s frontend=%s\n' \
-              "$backend_version" "$frontend_version" >&2
-            exit 1
-          fi
-          if [[ ! "$backend_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            printf 'Ungültige Projektversion: %s\n' "$backend_version" >&2
-            exit 1
-          fi
-          printf 'Projektversion: %s\n' "$backend_version"
+          python3 scripts/check-project-versions.py
+          python3 scripts/test_project_versions.py
       - name: Build runtime images
         shell: bash
         run: |

@@ -117,10 +117,16 @@ for permissions, the exact callback, and Testing-mode token expiry.
 
 ### Withings
 
-Connect a personal Withings account to manually synchronize weight, supported
+Connect a personal Withings account to synchronize weight, supported
 body-composition measurements, and daily active energy. Client credentials and
-OAuth authorization are scoped to the signed-in account. The integration is
-optional and disabled by default. See [Withings setup](docs/withings-setup.md)
+OAuth authorization are scoped to the signed-in account. When Withings is
+enabled, the backend automatically synchronizes a rolling seven-day window
+every 24 hours by default. Manual synchronization remains available. The
+integration is optional and disabled by default. Set
+`WITHINGS_SCHEDULER_ENABLED=false` to disable automatic synchronization.
+`WITHINGS_SYNC_INTERVAL_HOURS`, `WITHINGS_SYNC_DAYS`, and
+`WITHINGS_SCHEDULER_POLL_SECONDS` configure the interval, local-day window,
+and scheduler polling interval. See [Withings setup](docs/withings-setup.md)
 for developer-app registration, callback configuration, and supported metrics.
 
 ### Experimental YAZIO integration

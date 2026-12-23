@@ -53,7 +53,7 @@ def test_openai_api_run_executes_allowlisted_tools_and_retains_only_actual_reads
     route_version = None
     if routed:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
         ))
         route_version = route.configuration_version
@@ -139,7 +139,7 @@ def test_native_tool_loop_never_falls_back_after_a_tool_round(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (connection, backup)),
     ))
     run_id = _queue_for_connection(db, user, connection, route_version=route.configuration_version)
@@ -235,7 +235,7 @@ def test_api_safe_first_turn_failure_can_use_its_authorized_fallback(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (api, backup)),
     ))
     run_id = _queue_for_connection(db, user, api, route_version=route.configuration_version)
@@ -400,7 +400,7 @@ def test_api_tool_loop_rechecks_authorization_before_followup_send(
         data_domains=("nutrition",), include_meal_names=False,
     ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
     ))
     run_id = _queue_for_connection(db, user, connection, route_version=route.configuration_version)

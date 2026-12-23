@@ -167,3 +167,19 @@ def test_review_retains_owned_volume_and_does_not_require_review_variables_for_o
     assert services['review-backend']['environment']['RUN_MIGRATIONS'] == 'false'
     for secret in services['review-backend']['secrets']:
         assert secret['target'] == secret['source'].removeprefix('review-')
+
+
+@pytest.mark.parametrize("compose_file", ["docker-compose.yml", "docker-compose-dev.yml"])
+def test_withings_runs_only_in_backend_with_configurable_schedule(compose_file: str) -> None:
+    services = compose_config(compose_file=compose_file)["services"]
+    assert "withings-scheduler" not in services
+    assert "yazio-scheduler" in services
+    backend = services["backend"]["environment"]
+    assert backend["WITHINGS_ENABLED"] == "false"
+    assert backend["WITHINGS_SCHEDULER_ENABLED"] == "true"
+    assert backend["WITHINGS_SYNC_INTERVAL_HOURS"] == "24"
+    assert backend["WITHINGS_SYNC_DAYS"] == "7"
+    assert backend["WITHINGS_SCHEDULER_POLL_SECONDS"] == "60"
+    scheduler = services["yazio-scheduler"]
+    assert "run-yazio-scheduler" in scheduler["command"]
+    assert "WITHINGS_SCHEDULER_ENABLED" not in scheduler.get("environment", {})

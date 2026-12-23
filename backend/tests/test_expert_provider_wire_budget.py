@@ -84,7 +84,7 @@ def test_actual_wire_bodies_fit_budget_and_preserve_required_content(
             compatible_tools_enabled=native if compatible else None, api_key=KEY,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
     ))
     prompts = tuple(f"Turn {index} " + "\\" * 7990 for index in range(4))
@@ -228,7 +228,7 @@ def test_fallback_variants_share_history_fitting_both_wire_budgets(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     prompts = tuple(f"Turn {index} " + "\\" * 7990 for index in range(4))

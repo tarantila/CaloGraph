@@ -131,6 +131,10 @@ class Settings(BaseSettings):
     google_health_enabled: bool = False
     ai_allowed_endpoints: str = Field(default="", max_length=16_384, repr=False)
     withings_enabled: bool = False
+    withings_scheduler_enabled: bool = True
+    withings_sync_interval_hours: int = Field(default=24, ge=1, le=168)
+    withings_sync_days: int = Field(default=7, ge=1, le=31)
+    withings_scheduler_poll_seconds: int = Field(default=60, ge=10, le=3600)
     withings_redirect_uri: str | None = Field(
         default=None,
         max_length=2048,
@@ -367,6 +371,18 @@ class Settings(BaseSettings):
             port=self.database_port,
             database=self.database_name,
         ).render_as_string(hide_password=False)
+        return self
+
+    @model_validator(mode="after")
+    def validate_withings_sync_overlap(self) -> Settings:
+        if self.withings_enabled and self.withings_scheduler_enabled:
+            # Include today's partial local day and a DST-safe overlap day.
+            minimum_days = (self.withings_sync_interval_hours + 23) // 24 + 2
+            if self.withings_sync_days < minimum_days:
+                raise ValueError(
+                    f"WITHINGS_SYNC_DAYS must be at least {minimum_days} "
+                    "for WITHINGS_SYNC_INTERVAL_HOURS when scheduling is enabled"
+                )
         return self
 
     @field_validator("withings_redirect_uri", mode="before")

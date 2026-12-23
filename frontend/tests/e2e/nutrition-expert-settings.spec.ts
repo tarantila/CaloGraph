@@ -45,8 +45,10 @@ async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway')
 }
 
 async function setRoutingEnabled(page: Page, id: string, enabled: boolean): Promise<void> {
-  const request = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
   const control = page.locator(`input[role="switch"][data-connection-id="${id}"]`)
+  await expect(control).toBeVisible()
+  if (await control.isChecked() === enabled) return
+  const request = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
   if (enabled) await control.check()
   else await control.uncheck()
   expect((await request).status()).toBe(200)
