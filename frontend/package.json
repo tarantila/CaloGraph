@@ -17,13 +17,13 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@fontsource/inter": "5.3.0",
+    "@fontsource/inter": "5.3.2",
     "@phosphor-icons/vue": "2.2.1",
     "echarts": "6.1.0",
-    "pinia": "4.1.0",
+    "pinia": "4.1.1",
     "vue": "3.5.47",
-    "vue-i18n": "11.4.25",
-    "vue-router": "5.6.1"
+    "vue-i18n": "11.5.2",
+    "vue-router": "5.7.5"
   },
   "devDependencies": {
     "@intlify/devtools-types": "11.4.25",
