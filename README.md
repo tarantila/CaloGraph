@@ -235,6 +235,8 @@ CaloGraph's application-owned logs (`debug`, `info`, `warning`, or `error`;
 default `info`). Debug mode adds bounded operational diagnostics and does not
 enable SQL statement, provider payload, prompt, or credential logging.
 `UVICORN_LOG_LEVEL` remains a separate setting for the ASGI server.
+For interpreting Nutrition Expert failures, see the
+[request diagnostics guide](docs/nutrition-expert.md#diagnose-a-failed-request).
 
 - [Architecture](docs/architecture.md)
 - [User management](docs/user-management.md)

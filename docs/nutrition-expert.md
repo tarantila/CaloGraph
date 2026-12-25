@@ -41,8 +41,12 @@ may require reopening settings later.
 Once access is configured, choosing a model saves it automatically; a manual
 model ID is saved when you leave its field. Save any pending API-key change
 through the access/model-list check first: changing a model does not submit a
-key you are still editing. Enable the connection in **Fallback order**. The first
-enabled, ready connection is preferred. A fallback is attempted only for
+key you are still editing. A newly configured connection is enabled in
+**Fallback order** after its first successful setup with a model. This happens
+once; later edits do not turn an explicitly disabled connection back on.
+Existing disabled connections remain disabled after an upgrade. Enable those
+connections yourself if you want to use them. The first enabled, ready
+connection is preferred. A fallback is attempted only for
 eligible failures and only when that connection has its own current permission
 for the same use. CaloGraph does not automatically retry after an ambiguous
 send or after a tool round has advanced, and not every failure can use fallback.
@@ -154,6 +158,10 @@ your source records.
 - **A request failed or was interrupted:** use the message's reuse action to
   restore it as an editable draft, then choose whether to send it again. Do not
   assume an ambiguous request was automatically repeated or sent to a fallback.
+  Text already visible during generation is provisional: it can be replaced by
+  a failure if the response does not complete or pass validation. Visible text
+  followed by a failure does not, by itself, identify a timeout. Operators can
+  use the diagnostics below to distinguish these cases.
 - **ChatGPT disconnect is pending or unclear:** check its status again before
   starting another sign-in. Disconnecting removes local tokens but does not
   remove the conversation or revoke data already held by the provider.
@@ -193,3 +201,54 @@ you separately permitted. Enable it only when the server and selected model
 support function calls and structured output. CaloGraph does not automatically
 probe those capabilities or downgrade a rejected request to one-shot mode.
 Without this option, local and gateway requests use one-shot generation.
+
+## Diagnose a failed request
+
+Finalized request failures are logged to the backend container output at the
+default `APP_LOG_LEVEL=info`. From your deployment directory, read the recent
+backend logs using your normal Compose configuration, for example:
+
+```sh
+docker compose -f docker-compose.yml logs --since 15m backend
+```
+
+Look for `expert_run_failed`. Its controlled fields include `run_ref`,
+`provider_kind`, `error_code`, and `duration_ms`. The run reference identifies
+the request without including its message. The duration includes the time
+since the run was created; it is not just provider generation time.
+
+| Error code | Meaning and next check |
+| --- | --- |
+| `timeout`, `provider_deadline` | A request exceeded its time budget. Check provider availability and whether a narrower question succeeds. |
+| `tool_limit` | The request needed more data-query work than one run permits. Try one topic or a shorter period. |
+| `tool_output_too_large` | Retrieved data exceeded a size limit. Try one topic or a shorter period. |
+| `context_too_large` | Prepared context exceeded a size limit. Review enabled data categories and selected attachments; a shorter question alone may not reduce the supplied history. |
+| `invalid_request` | The provider rejected the request. Check the selected connection's capabilities and configuration. |
+| `context_or_response_invalid` | Preparation or response processing failed. This code alone does not identify the underlying cause. |
+| `unknown` | No more specific safe diagnostic is available; do not infer a timeout from this value. |
+
+`expert_run_failure_finalization_deferred` and
+`expert_run_failure_finalization_failed` describe a different problem: the
+backend could not confirm that the failure was saved, for example because
+account-operation admission stayed busy or a database operation failed. These
+events do not mean that a terminal failed state was committed. Do not retry a
+possibly dispatched request automatically.
+
+For more detail, set the following value in the deployment configuration:
+
+```dotenv
+APP_LOG_LEVEL=debug
+```
+
+Apply the changed environment by recreating the backend through your normal
+deployment procedure; restarting an existing container alone does not apply
+changed environment variables. Debug mode adds bounded lifecycle events such
+as context preparation and provider dispatch/completion. It does not enable
+SQL, prompt, response, attachment-content, credential, or provider-payload
+logging. `UVICORN_LOG_LEVEL` separately controls the ASGI server's logs; it does
+not replace `APP_LOG_LEVEL`. Return to `info` when the investigation is finished.
+
+When reporting a problem, include the application version, approximate time,
+and the relevant controlled error code. Do not post complete browser network
+captures, responses, health records, cookies, tokens, or unreviewed deployment
+logs. Prefer reproducing the request with synthetic data.
