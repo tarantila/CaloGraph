@@ -22,7 +22,9 @@ follows [Semantic Versioning](https://semver.org/).
   PostgreSQL-elected leader and account operation locks.
 - Activate a newly configured provider in the fallback order after its first
   successful setup, preserving subsequent explicit routing choices.
-
+- Show localized explanations for bounded data-query failures and unexpected
+  response-processing failures instead of leaving their details blank.
+- Apply consistent spacing between integration cards, including Withings.
 - Require the provider credential encryption key when Withings alone is enabled
   in production, including validation of the scheduler runtime configuration.
 - Recheck scheduled YAZIO connections after acquiring the account lock and keep
@@ -30,6 +32,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Prioritize concise interpretation and practical next steps in Nutrition
+  Expert conversations, retaining numerical comparisons when they matter or
+  are requested.
+- Add controlled request-failure diagnostics to backend container output and
+  configurable application log levels through `APP_LOG_LEVEL`, without
+  recording prompts, responses, credentials, or provider payloads.
 - Updated compatible frontend and backend dependency groups, including the
   minimatch security fix, and refreshed pinned Python, Node, uv, Playwright,
   Alpine, and GitHub Actions versions. PostgreSQL remains on major 18.
