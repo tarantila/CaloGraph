@@ -107,6 +107,13 @@ def test_environment_is_required(monkeypatch) -> None:
         Settings(_env_file=None)
 
 
+def test_application_log_level_is_case_insensitive_and_bounded() -> None:
+    configured = Settings(_env_file=None, environment="test", app_log_level="debug")
+    assert configured.app_log_level == "DEBUG"
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, environment="test", app_log_level="trace")
+
+
 def test_enabled_yazio_starts_without_selector(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "YAZIO_PROVIDER",

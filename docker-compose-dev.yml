@@ -162,6 +162,7 @@ services:
       YAZIO_SCHEDULER_JITTER_MINUTES: ${YAZIO_SCHEDULER_JITTER_MINUTES:-30}
       ASGI_APP: ${ASGI_APP:-app.main:app}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
       UVICORN_LOG_LEVEL: ${UVICORN_LOG_LEVEL:-info}
       UVICORN_TIMEOUT_KEEP_ALIVE: ${UVICORN_TIMEOUT_KEEP_ALIVE:-5}
       UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN: ${UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN:-30}
@@ -220,6 +221,7 @@ services:
     - app.cli
     - run-yazio-scheduler
     environment:
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
       ENVIRONMENT: development
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
@@ -863,6 +865,7 @@ services:
       target: backend-runtime
     restart: unless-stopped
     environment:
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
       ENVIRONMENT: test
       DATABASE_HOST: review-postgres
       DATABASE_PORT: '5432'

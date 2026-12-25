@@ -611,12 +611,22 @@ describe('Nutrition Expert chat', () => {
     turns = [
       { ...savedRun('known-failure', { kind: 'chat', message: 'Synthetic known failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'invalid_request', answer: null },
       { ...savedRun('unknown-failure', { kind: 'chat', message: 'Synthetic unknown failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'provider-secret-synthetic', answer: null },
+      { ...savedRun('missing-failure-code', { kind: 'chat', message: 'Synthetic missing code', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: null, answer: null },
+      { ...savedRun('tool-limit-failure', { kind: 'chat', message: 'Synthetic bounded failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'tool_limit', answer: null },
+      { ...savedRun('tool-size-failure', { kind: 'chat', message: 'Synthetic bounded failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'tool_output_too_large', answer: null },
+      { ...savedRun('unexpected-failure', { kind: 'chat', message: 'Synthetic bounded failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'context_or_response_invalid', answer: null },
+      { ...savedRun('authorization-failure', { kind: 'chat', message: 'Synthetic bounded failure', connection_id: connection.id, connection_version: 3, preferences_version: 1, consent_id: 'grant-1' }), state: 'failed', error_code: 'authorization_changed', answer: null },
     ]
     const { wrapper } = await mounted('?conversation=conversation-1')
     expect(wrapper.text()).toContain('The request could not be processed.')
     expect(wrapper.text()).toContain('The request could not be completed. There is no automatic retry.')
+    expect(wrapper.text()).toContain('The request needed more data lookups than one response can perform.')
+    expect(wrapper.text()).toContain('The retrieved data is too large for one response.')
+    expect(wrapper.text()).toContain('The response could not be safely validated.')
+    expect(wrapper.text()).toContain('The provider connection or data permission changed.')
+    expect(wrapper.text()).toContain('The response could not be safely validated.')
     expect(wrapper.text()).not.toContain('provider-secret-synthetic')
-    expect(wrapper.findAll('.run-failure-reason')).toHaveLength(1)
+    expect(wrapper.findAll('.run-failure-reason')).toHaveLength(7)
   })
   it('does not auto-send a started analysis after navigation moves to another conversation', async () => {
     conversations = [{ id: 'other-analysis', mode: 'analysis', created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-13T00:00:00Z' }]

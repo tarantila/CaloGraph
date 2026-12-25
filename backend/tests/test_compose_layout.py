@@ -57,6 +57,20 @@ def compose_config(
 
 
 @pytest.mark.parametrize('compose_file', ['docker-compose.yml', 'docker-compose-dev.yml'])
+def test_application_log_level_reaches_backend_and_scheduler(compose_file: str) -> None:
+    defaults = compose_config(compose_file=compose_file)['services']
+    configured = compose_config(compose_file=compose_file, APP_LOG_LEVEL='debug')['services']
+    for service in ('backend', 'yazio-scheduler'):
+        assert defaults[service]['environment']['APP_LOG_LEVEL'] == 'info'
+        assert configured[service]['environment']['APP_LOG_LEVEL'] == 'debug'
+
+
+def test_application_log_level_reaches_analysis_review() -> None:
+    config = compose_config('analysis-review', APP_LOG_LEVEL='debug')
+    assert config['services']['review-backend']['environment']['APP_LOG_LEVEL'] == 'debug'
+
+
+@pytest.mark.parametrize('compose_file', ['docker-compose.yml', 'docker-compose-dev.yml'])
 def test_backend_forwards_micronutrient_rollout_and_reconcile_settings(compose_file: str) -> None:
     defaults = compose_config(compose_file=compose_file)['services']['backend']['environment']
     assert defaults['ANALYTICS_MICRONUTRIENTS_SHADOW_READ_ENABLED'] == 'false'

@@ -230,6 +230,12 @@ Apple Health / Health Auto Export / Google Health / Withings / YAZIO
 
 ## Operations and development
 
+Application logs are written to container output. `APP_LOG_LEVEL` controls
+CaloGraph's application-owned logs (`debug`, `info`, `warning`, or `error`;
+default `info`). Debug mode adds bounded operational diagnostics and does not
+enable SQL statement, provider payload, prompt, or credential logging.
+`UVICORN_LOG_LEVEL` remains a separate setting for the ASGI server.
+
 - [Architecture](docs/architecture.md)
 - [User management](docs/user-management.md)
 - [Production operations](docs/production.md)

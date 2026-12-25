@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -86,6 +87,14 @@ def _context(*, end: date = date(2026, 1, 2), evidence_ids: tuple[str, ...] = ("
             "evidence_ids": list(evidence_ids), "synthetic": True,
         },
     )
+
+
+def test_system_prompt_interprets_default_patterns_without_dashboard_dumps() -> None:
+    assert "By default, explain the meaningful pattern and useful next steps" in runs.SYSTEM_PROMPT
+    assert "omit routine\ntotals, monthly lists and coverage details" in runs.SYSTEM_PROMPT
+    assert "explicitly requested" in runs.SYSTEM_PROMPT
+    assert "Missing values remain null, not zero" in runs.SYSTEM_PROMPT
+    assert "BASE TARGETS WITHOUT ACTIVITY\nCREDIT" in runs.SYSTEM_PROMPT
 
 
 def _success(content: str | None = None) -> GenerationResult:
@@ -477,7 +486,10 @@ def test_conversation_identity_and_resource_commit_atomically(
     )[1]
 
 
-def test_execute_run_dispatches_after_context_transaction_closes(db: Session, user: User, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_execute_run_dispatches_after_context_transaction_closes(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="calograph.expert")
     _conversation_id, identifier, _payload = _queued(db, user)
     monkeypatch.setattr(runs, "ContextBuilder", lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()))
     seen: list[bool] = []
@@ -501,13 +513,19 @@ def test_execute_run_dispatches_after_context_transaction_closes(db: Session, us
 
 @pytest.mark.parametrize("routed", [False, True])
 def test_failure_finalizes_after_transient_exclusive_owner_operation(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, routed: bool,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    routed: bool,
 ) -> None:
     if routed:
         run_id = _queued_with_fallback(db, user)
     else:
         _conversation_id, run_id, _payload = _queued(db, user)
     owner_id = user.id
+    stored_run = db.get(ExpertRun, (owner_id, run_id), populate_existing=True)
+    assert stored_run is not None
+    stored_run.message = "synthetic-private-message-must-not-be-logged"
+    db.commit()
+    caplog.set_level(logging.DEBUG, logger="calograph.expert")
     monkeypatch.setattr(
         runs, "ContextBuilder",
         lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
@@ -560,11 +578,39 @@ def test_failure_finalizes_after_transient_exclusive_owner_operation(
     )
     assert all(attempt.finished_at is not None for attempt in attempts)
     assert calls == [True] and len(waits) == 1
+    assert caplog.text.count("expert_run_failed") == 1
+    assert "run_ref=" in caplog.text and "provider_kind=" in caplog.text and "duration_ms=" in caplog.text
+    assert "synthetic-private-message-must-not-be-logged" not in caplog.text
+    assert "synthetic provider failure" not in caplog.text
+    assert "expert_run_failure_finalized" in caplog.text
+
+
+def test_non_fallback_provider_failure_logs_once_after_final_state(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = _queued_with_fallback(db, user)
+    caplog.set_level(logging.DEBUG, logger="calograph.expert")
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+
+    def fail(*_args, **_kwargs):
+        raise runs.GenerationFailure("invalid_response")
+
+    monkeypatch.setattr(runs, "generate", fail)
+    runs.execute_run(user.id, run_id)
+    result = runs.ExpertRunService(db, owner=user).get_run(run_id)
+
+    assert result.state == "failed" and result.error_code == "invalid_response"
+    assert caplog.text.count("expert_run_failed") == 1
+    assert "provider_kind=" in caplog.text and "error_code=invalid_response" in caplog.text
 
 
 @pytest.mark.parametrize("advance_clock", [False, True])
 def test_failure_lock_admission_is_bounded_and_closes_sessions(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, advance_clock: bool,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    advance_clock: bool,
 ) -> None:
     run_id = _running_with_fallback(db, user)
     owner_id = user.id
@@ -608,11 +654,14 @@ def test_failure_lock_admission_is_bounded_and_closes_sessions(
     attempt = db.get(ExpertRunProviderAttempt, (owner_id, run_id, 0), populate_existing=True)
     assert stored is not None and stored.state == "running"
     assert attempt is not None and attempt.state == "dispatching"
+    assert caplog.text.count("expert_run_failure_finalization_deferred") == 1
+    assert "expert_run_failed" not in caplog.text
 
 
 @pytest.mark.parametrize("change", ["cancel", "complete", "deactivate", "delete"])
 def test_failure_rechecks_run_and_account_after_lock_wait(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, change: str,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    change: str,
 ) -> None:
     run_id = _running_with_fallback(db, user)
     owner_id = user.id
@@ -649,6 +698,8 @@ def test_failure_rechecks_run_and_account_after_lock_wait(
         runs._failure(owner_id, run_id, "provider_unavailable")
 
     assert waits == [True]
+    assert "expert_run_failed" not in caplog.text
+    assert "expert_run_failure_finalization_failed" not in caplog.text
     stored = db.scalar(select(ExpertRun).where(
         ExpertRun.user_id == owner_id, ExpertRun.id == run_id,
     ).execution_options(populate_existing=True))
@@ -669,7 +720,8 @@ def test_failure_rechecks_run_and_account_after_lock_wait(
 
 @pytest.mark.parametrize("failure_at", ["body", "commit"])
 def test_failure_never_retries_busy_after_admission(
-    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, failure_at: str,
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    failure_at: str,
 ) -> None:
     from app.services.user_operation_lock import UserOperationBusy
 
@@ -711,6 +763,33 @@ def test_failure_never_retries_busy_after_admission(
     assert stored is not None and attempt is not None
     assert stored.state == ("running" if failure_at == "body" else "failed")
     assert attempt.state == ("dispatching" if failure_at == "body" else "failed")
+    assert caplog.text.count("expert_run_failure_finalization_failed") == 1
+    assert "expert_run_failed" not in caplog.text
+
+
+def test_failure_logging_is_idempotent_and_drops_unknown_error_text(
+    db: Session, user: User, caplog: pytest.LogCaptureFixture,
+) -> None:
+    _conversation_id, run_id, _payload = _queued(db, user)
+    private_error = "synthetic-private-exception-payload"
+    runs._failure(user.id, run_id, private_error)
+    runs._failure(user.id, run_id, private_error)
+    assert caplog.text.count("expert_run_failed") == 1
+    assert "error_code=unknown" in caplog.text
+    assert private_error not in caplog.text
+
+
+def test_failure_finalization_exception_does_not_log_private_payload(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    def unavailable_session():
+        raise RuntimeError("synthetic-private-database-payload")
+
+    monkeypatch.setattr(runs, "SessionLocal", unavailable_session)
+    runs._failure(uuid4(), uuid4(), "provider_unavailable")
+    assert caplog.text.count("expert_run_failure_finalization_failed") == 1
+    assert "expert_run_failed" not in caplog.text
+    assert "synthetic-private-database-payload" not in caplog.text
 
 
 def test_failure_cannot_finalize_another_owners_run(db: Session, user: User) -> None:

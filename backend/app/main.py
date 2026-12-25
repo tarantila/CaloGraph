@@ -17,6 +17,7 @@ from app.api.router import api_router
 from app.auth.password_policy import validate_password_blocklist
 from app.config import settings
 from app.database import engine
+from app.logging_config import configure_application_loggers
 from app.problem_types import DATA_EXPORT_BUSY, USER_OPERATION_BUSY
 from app.security_events import (
     log_security_event,
@@ -35,6 +36,7 @@ from app.services.withings_scheduler_supervisor import WithingsSchedulerSupervis
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("calograph")
+configure_application_loggers(settings.app_log_level)
 REQUEST_ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 
 settings.validate_runtime_security()

@@ -89,6 +89,7 @@ class Settings(BaseSettings):
 
     app_name: str = "CaloGraph"
     environment: Literal["development", "test", "production"]
+    app_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     database_url: str = Field(default="", exclude=True, repr=False)
     database_host: str = Field(default="postgres", min_length=1, max_length=253)
     database_port: int = Field(default=5432, ge=1, le=65535)
@@ -309,6 +310,11 @@ class Settings(BaseSettings):
     backup_schedule_time: str = Field(default="02:30", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     backup_retention_days: int = Field(default=30, ge=1, le=3650)
     backup_include_secrets: bool = False
+
+    @field_validator("app_log_level", mode="before")
+    @classmethod
+    def normalize_app_log_level(cls, value: Any) -> Any:
+        return value.upper() if isinstance(value, str) else value
 
     @model_validator(mode="before")
     @classmethod

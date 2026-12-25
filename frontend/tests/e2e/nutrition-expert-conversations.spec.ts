@@ -80,14 +80,22 @@ async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway',
   const connection = await saved.json() as { id: string }
   await expect(page.locator('select[name="ai-model"] option[value="synthetic-nutrition-model"]')).toHaveCount(1)
   const modelSaved = page.waitForResponse(result => result.request().method() === 'PUT' && result.url().includes(`/settings/ai/connections/${connection.id}`))
+  const routingReloaded = page.waitForResponse(async result => {
+    if (result.request().method() !== 'GET' || !result.url().endsWith('/settings/ai/routing') || result.status() !== 200) return false
+    const routing = await result.json() as { entries: Array<{ connection_id: string; model_id: string | null; ready: boolean }> }
+    return routing.entries.some(item => item.connection_id === connection.id && item.model_id === 'synthetic-nutrition-model' && item.ready)
+  })
   await page.locator('select[name="ai-model"]').selectOption('synthetic-nutrition-model')
   expect((await modelSaved).status()).toBe(200)
+  await routingReloaded
+  await expect(page.locator('.routing-settings')).toHaveAttribute('aria-busy', 'false')
   return connection.id
 }
 
 async function enableRouting(page: Page, connectionId: string): Promise<void> {
   const control = page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`)
   await expect(control).toBeVisible()
+  await expect(control).toBeEnabled()
   if (await control.isChecked()) return
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
   await control.check()
