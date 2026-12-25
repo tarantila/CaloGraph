@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.database import engine
+from app.expert import runs
 from app.models import User
 from tests import test_expert_runs as expert_runs
 
@@ -17,6 +18,14 @@ pytestmark = pytest.mark.skipif(
     not POSTGRES_TESTS_ENABLED,
     reason="isolated PostgreSQL integration tests are not explicitly enabled",
 )
+
+
+@pytest.fixture(autouse=True)
+def enable_expert_log_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Earlier migration tests run Alembic's fileConfig in this process, which
+    # disables existing application loggers. Restore this logger only for the
+    # test; caplog.set_level alone does not reset its disabled flag.
+    monkeypatch.setattr(runs.logger, "disabled", False)
 
 
 def test_failure_retries_after_exclusive_owner_lock(
