@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PhCopy } from '@phosphor-icons/vue'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { captureAuthIdentity, isAuthIdentityCurrent } from '../auth-session'
 import type {
   ConnectionCheckView, ProviderConnectionView, SubscriptionAuthorizationView,
@@ -30,6 +30,8 @@ let codeFeedbackTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let pendingStartId: string | null = null
 let polling = false
+let busyAttemptId: string | null = null
+let busyResponses = 0
 let lastCheckVersion: number | null = null
 let catalogPromise: Promise<void> | null = null
 let completionPromise: Promise<void> | null = null
@@ -91,6 +93,23 @@ function schedulePoll(value: SubscriptionAuthorizationView, expected = generatio
   const next = value.next_poll_at ? Date.parse(value.next_poll_at) : Date.now() + value.poll_interval_seconds * 1000
   const delay = Math.max(500, Math.min(60_000, next - Date.now(), Number.isFinite(expiry) ? expiry - Date.now() : 60_000))
   timer = setTimeout(() => { void pollOnce(expected) }, delay)
+}
+function scheduleBusyPoll(value: SubscriptionAuthorizationView, expected: number): void {
+  clearTimer()
+  if (!alive(expected)) return
+  if (busyAttemptId !== value.id) {
+    busyAttemptId = value.id
+    busyResponses = 0
+  }
+  busyResponses = Math.min(busyResponses + 1, 6)
+  const interval = Math.max(1, value.poll_interval_seconds) * 1_000
+  const backoff = Math.max(interval, Math.min(60_000, interval * 2 ** (busyResponses - 1)))
+  const remaining = Date.parse(value.expires_at) - Date.now()
+  if (Number.isFinite(remaining) && remaining <= backoff) {
+    scheduleRead(value.id, expected, Math.max(1, remaining))
+    return
+  }
+  timer = setTimeout(() => { void pollOnce(expected) }, backoff)
 }
 function scheduleRead(id: string, expected: number, delay = 2_000): void {
   clearTimer()
@@ -295,10 +314,19 @@ async function pollOnce(expected = generation): Promise<void> {
   try {
     const updated = await api<SubscriptionAuthorizationView>(`${authPath(current.id)}/poll`, { method: 'POST' })
     if (!alive(expected)) return
+    busyAttemptId = null
+    busyResponses = 0
     await applyAuthorization(updated, expected)
     if (alive(expected) && isTerminal(updated) && updated.state !== 'completed') error.value = t(`accountAISetup.subscription.states.${updated.state}`)
-  } catch {
+  } catch (cause) {
     if (!alive(expected)) return
+    if (cause instanceof ApiError && cause.status === 409
+      && cause.problemType === 'urn:calograph:problem:user-operation-busy') {
+      // The server did not acquire the operation lock. Other failures may
+      // have claimed the attempt and must be reconciled before another poll.
+      scheduleBusyPoll(current, expected)
+      return
+    }
     // Poll mutations are once-only; reconcile by reading the same attempt.
     try {
       const reconciled = await readAttempt(current.id, expected)

@@ -1340,6 +1340,7 @@ td strong { color: var(--ink); font-weight: 600; }
 .yazio-card-title h2 { margin: 0; }
 .yazio-credential-form { margin-top: .95rem; }
 .integration-card { display: grid; gap: .85rem; min-width: 0; }
+.integration-card + .integration-card { margin-top: 1rem; }
 .integration-card > p { margin: 0; }
 .integration-panel {
   display: grid;
@@ -1362,7 +1363,7 @@ td strong { color: var(--ink); font-weight: 600; }
 .integration-panel .import-message { margin: 0; }
 .integration-panel .setup-notice { margin: 0; }
 .google-health-card,
-.apple-health-card { margin-top: 1rem; }
+.apple-health-card { margin-top: 0; }
 .google-health-card h2,
 .apple-health-card h2 { margin: 0; font-size: 1rem; }
 .height-imperial-fields {

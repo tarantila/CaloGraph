@@ -13,16 +13,26 @@ from app.ai.connections import ConnectionProblem, ProviderConnectionService
 from app.ai.preferences import AISettingsPut, AISettingsService
 from app.ai.routing import AIRoutingService
 from app.ai.routing_contracts import AIRoutingEntryPut, AIRoutingPut
-from app.models import AIRoutingConfiguration, AIRoutingEntry, User
+from app.models import (
+    AIActiveConnection,
+    AIProviderConnection,
+    AIRoutingConfiguration,
+    AIRoutingEntry,
+    User,
+)
 from tests.test_ai_connections import KEY, login, payload
 
 
 def test_get_is_read_only_and_projects_legacy_preference_first(db: Session, user: User) -> None:
-    connections = ProviderConnectionService(db, owner=user)
     ids = [uuid4(), uuid4()]
     for identifier in ids:
-        connections.put(identifier, payload(api_key=KEY, enabled=True))
-    AISettingsService(db, owner=user).put(AISettingsPut(active_connection_id=ids[1], configuration_version=1))
+        db.add(AIProviderConnection(
+            user_id=user.id, id=identifier, label="Legacy provider",
+            provider_kind="openai_api", model_id="synthetic-model", enabled=True,
+        ))
+    db.commit()
+    db.add(AIActiveConnection(user_id=user.id, connection_id=ids[1]))
+    db.commit()
     result = AIRoutingService(db, owner=user).get()
     assert result.configuration_version == 0
     assert [item.connection_id for item in result.entries] == [ids[1], ids[0]]
@@ -37,12 +47,12 @@ def test_order_activation_idempotency_new_draft_and_legacy_preferences(db: Sessi
     for identifier in ids:
         connections.put(identifier, payload(api_key=KEY, enabled=True))
     service = AIRoutingService(db, owner=user)
-    request = AIRoutingPut(expected_configuration_version=0, entries=(
+    request = AIRoutingPut(expected_configuration_version=2, entries=(
         AIRoutingEntryPut(connection_id=ids[1], enabled=True),
         AIRoutingEntryPut(connection_id=ids[0], enabled=True),
     ))
     first = service.put(request)
-    assert first.configuration_version == 1 and first.primary_connection_id == ids[1]
+    assert first.configuration_version == 3 and first.primary_connection_id == ids[1]
     assert service.put(request) == first
 
     draft_id = uuid4()
@@ -56,7 +66,7 @@ def test_order_activation_idempotency_new_draft_and_legacy_preferences(db: Sessi
     ))
     assert legacy.active_connection_id == ids[0]
     updated = service.get()
-    assert updated.configuration_version == 2
+    assert updated.configuration_version == 4
     assert updated.entries[0].connection_id == ids[0] and updated.entries[0].enabled
     assert sum(item.enabled for item in updated.entries) == 1
     cleared = AISettingsService(db, owner=user).put(AISettingsPut(active_connection_id=None, configuration_version=None))
@@ -69,7 +79,7 @@ def test_projected_connections_persist_in_order_before_later_uuid_additions(db: 
     first_id, second_id, later_lower_id = (UUID(int=value) for value in (100, 300, 200))
     connections.put(first_id, payload(api_key=KEY, enabled=True))
     service = AIRoutingService(db, owner=user)
-    first = service.put(AIRoutingPut(expected_configuration_version=0, entries=(
+    first = service.put(AIRoutingPut(expected_configuration_version=1, entries=(
         AIRoutingEntryPut(connection_id=first_id, enabled=True),
     )))
     assert first.configuration_version == 1
@@ -106,7 +116,7 @@ def test_unready_first_enabled_route_does_not_promote_ready_backup(db: Session, 
     for identifier in ids:
         connections.put(identifier, payload(api_key=KEY, enabled=True))
     service = AIRoutingService(db, owner=user)
-    service.put(AIRoutingPut(expected_configuration_version=0, entries=tuple(
+    service.put(AIRoutingPut(expected_configuration_version=2, entries=tuple(
         AIRoutingEntryPut(connection_id=identifier, enabled=True) for identifier in ids
     )))
     first = connections._record(ids[0])
@@ -138,7 +148,7 @@ def test_validation_owner_scope_version_and_deletion(db: Session, user: User) ->
     assert duplicate.value.code == "ai-routing-duplicate-connection"
 
     service = AIRoutingService(db, owner=user)
-    request = AIRoutingPut(expected_configuration_version=0, entries=(AIRoutingEntryPut(connection_id=identifier, enabled=True),))
+    request = AIRoutingPut(expected_configuration_version=1, entries=(AIRoutingEntryPut(connection_id=identifier, enabled=True),))
     service.put(request)
     with pytest.raises(ConnectionProblem) as stale:
         service.put(AIRoutingPut(expected_configuration_version=0, entries=(AIRoutingEntryPut(connection_id=identifier, enabled=False),)))
@@ -194,3 +204,43 @@ def test_routing_migration_schema_and_downgrade_guard() -> None:
             )
             with pytest.raises(RuntimeError, match="persisted provider routing"):
                 migration.downgrade()
+
+
+def test_first_ready_connection_enrolls_once_without_overriding_explicit_choices(
+    db: Session, user: User,
+) -> None:
+    connections = ProviderConnectionService(db, owner=user)
+    routing = AIRoutingService(db, owner=user)
+    first, draft = uuid4(), uuid4()
+    connections.put(first, payload(api_key=KEY, enabled=True))
+    connections.put(draft, payload(model_id=None))
+    current = routing.get()
+    assert current.primary_connection_id == first
+    assert not next(item for item in current.entries if item.connection_id == draft).enabled
+
+    # Saving another routing change persists the unfinished row as disabled.
+    routing.put(AIRoutingPut(expected_configuration_version=current.configuration_version, entries=(
+        AIRoutingEntryPut(connection_id=draft, enabled=False),
+        AIRoutingEntryPut(connection_id=first, enabled=True),
+    )))
+    connections.put(draft, payload(api_key=KEY, enabled=True))
+    current = routing.get()
+    assert [entry.connection_id for entry in current.entries] == [first, draft]
+    assert all(entry.enabled for entry in current.entries)
+    assert current.primary_connection_id == first
+
+    routing.put(AIRoutingPut(expected_configuration_version=current.configuration_version, entries=(
+        AIRoutingEntryPut(connection_id=first, enabled=True),
+        AIRoutingEntryPut(connection_id=draft, enabled=False),
+    )))
+    connections.put(draft, payload(label="Renamed", enabled=True))
+    connections.put(draft, payload(model_id=None))
+    connections.put(draft, payload(enabled=True))
+    current = routing.get()
+    assert [entry.enabled for entry in current.entries] == [True, False]
+    assert current.primary_connection_id == first
+
+    other = User(username="isolated-routing-owner", password_hash="synthetic-only")
+    db.add(other)
+    db.commit()
+    assert AIRoutingService(db, owner=other).get().entries == ()

@@ -29,6 +29,7 @@ current_commit=$(git rev-parse HEAD)
 [[ "$current_commit" == "$release_commit" ]] || \
   fail "Checkout stimmt nicht mit RELEASE_COMMIT überein: $current_commit"
 
+python3 scripts/check-project-versions.py || fail 'Projektversionen sind inkonsistent.'
 version=${release_version_input#v}
 backend_version=$(git show "$release_commit:backend/pyproject.toml" \
   | awk -F'"' '$1 ~ /^version = / {print $2; exit}')

@@ -9,6 +9,7 @@ An interrupted claim is never automatically retried.
 import hashlib
 import hmac
 import json
+import logging
 import time
 from collections.abc import Sequence
 from contextlib import ExitStack, nullcontext
@@ -88,6 +89,7 @@ from app.models import (
 )
 from app.services.credential_crypto import CredentialEncryptionError, decrypt_credential
 from app.services.user_operation_lock import (
+    InactiveUserOperation,
     UserOperationBusy,
     exclusive_user_lifecycle_operation,
     shared_user_operation,
@@ -102,6 +104,15 @@ SUBSCRIPTION_PREPARATION_MAX_ATTEMPTS = 8
 SUBSCRIPTION_PREPARATION_MAX_WAIT = 2.0
 FAILURE_FINALIZATION_MAX_ATTEMPTS = 8
 FAILURE_FINALIZATION_MAX_WAIT = 2.0
+logger = logging.getLogger("calograph.expert")
+_SAFE_FAILURE_CODES = frozenset({
+    "authorization_changed", "authentication", "credential_preparation_busy",
+    "credential_unavailable", "context_or_response_invalid", "context_too_large",
+    "invalid_evidence", "invalid_request", "invalid_response", "output_limit",
+    "preferences_changed", "provider_deadline", "provider_unavailable", "rate_limited", "refusal",
+    "tool_limit", "tool_output_too_large", "timeout", "unsupported_provider",
+})
+_SAFE_PROVIDER_KINDS = frozenset(kind.value for kind in ProviderKind)
 
 
 def _now() -> datetime:
@@ -1045,7 +1056,9 @@ class ExpertRunService:
             self.db.commit()
 
 
-def _failure(owner_id: UUID, run_id: UUID, code: str) -> None:
+def _failure(
+    owner_id: UUID, run_id: UUID, code: str, *, exception_type: str | None = None,
+) -> None:
     try:
         deadline = time.monotonic() + FAILURE_FINALIZATION_MAX_WAIT
         for attempt in range(FAILURE_FINALIZATION_MAX_ATTEMPTS):
@@ -1065,7 +1078,21 @@ def _failure(owner_id: UUID, run_id: UUID, code: str) -> None:
                         .execution_options(populate_existing=True)
                     )
                     if row and row.state in ACTIVE_STATES:
-                        row.state, row.error_code, row.finished_at = "failed", code, _now()
+                        occurred_at = _now()
+                        provider_kind = row.provider_kind
+                        latest_attempt = db.scalar(
+                            select(ExpertRunProviderAttempt)
+                            .where(
+                                ExpertRunProviderAttempt.user_id == owner_id,
+                                ExpertRunProviderAttempt.run_id == run_id,
+                                ExpertRunProviderAttempt.state.in_(("dispatching", "failed")),
+                            )
+                            .order_by(ExpertRunProviderAttempt.position.desc())
+                            .limit(1)
+                        )
+                        if latest_attempt is not None:
+                            provider_kind = latest_attempt.provider_kind
+                        row.state, row.error_code, row.finished_at = "failed", code, occurred_at
                         clear_run_preview(row)
                         db.execute(
                             update(ExpertRunProviderAttempt)
@@ -1086,15 +1113,58 @@ def _failure(owner_id: UUID, run_id: UUID, code: str) -> None:
                             .values(state="skipped", error_code="run_failed", finished_at=_now())
                         )
                         db.commit()
+                        _log_finalized_failure(
+                            run_id=run_id,
+                            provider_kind=provider_kind,
+                            code=code,
+                            duration_ms=_elapsed_ms(row.created_at, occurred_at),
+                            exception_type=exception_type,
+                        )
                     return
             remaining = deadline - time.monotonic()
             if attempt + 1 >= FAILURE_FINALIZATION_MAX_ATTEMPTS or remaining <= 0:
                 break
             time.sleep(min(0.05 * (2 ** attempt), remaining))
-    except Exception:
-        # Account deletion/deactivation wins. No background exception payload
-        # may leak; an unresolved claim is later marked interrupted, not resent.
+        logger.error(
+            "expert_run_failure_finalization_deferred run_ref=%s error_code=%s reason=admission_busy",
+            run_id.hex, code if code in _SAFE_FAILURE_CODES else "unknown",
+        )
+    except InactiveUserOperation:
+        # Account deletion/deactivation wins without a run-state claim.
         return
+    except Exception:
+        # An unresolved claim is later marked interrupted, not resent. Never
+        # log exception payloads or claim the failure transaction committed.
+        logger.error(
+            "expert_run_failure_finalization_failed run_ref=%s error_code=%s",
+            run_id.hex, code if code in _SAFE_FAILURE_CODES else "unknown",
+        )
+        return
+
+
+def _elapsed_ms(started_at: datetime, finished_at: datetime) -> int:
+    try:
+        return max(0, min(86_400_000, round((finished_at - started_at).total_seconds() * 1000)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _log_finalized_failure(
+    *, run_id: UUID, provider_kind: str, code: str, duration_ms: int,
+    exception_type: str | None = None,
+) -> None:
+    safe_provider = provider_kind if provider_kind in _SAFE_PROVIDER_KINDS else "unknown"
+    safe_code = code if code in _SAFE_FAILURE_CODES else "unknown"
+    run_ref = run_id.hex
+    logger.error(
+        "expert_run_failed run_ref=%s provider_kind=%s error_code=%s duration_ms=%d",
+        run_ref, safe_provider, safe_code, max(0, min(duration_ms, 86_400_000)),
+    )
+    logger.debug(
+        "expert_run_failure_finalized run_ref=%s provider_kind=%s error_code=%s exception_type=%s",
+        run_ref, safe_provider, safe_code,
+        exception_type if exception_type and exception_type.isascii() and exception_type.isalnum() and len(exception_type) <= 64 else "unknown",
+    )
 
 
 SYSTEM_PROMPT = """You are CaloGraph's Nutrition Expert. Answer in the account's language.
@@ -1137,9 +1207,11 @@ not mean records were unchanged. Keep complete-history aggregates as the longer-
 these windows do not appear in chat.
 
 Formal analysis may include weight_check_in_windows and activity_check_in_windows for the same
-intervals, each using its domain's own canonical start. For scalar windows, report counts, means
-and provider coverage with the interval. Weight sums are not weight change; activity totals do not
-establish deficit, effective historical budget or causation. Missing values remain null, not zero.
+intervals, each using its domain's own canonical start. Use counts, means and provider coverage to
+ground interpretation. By default, explain the meaningful pattern and useful next steps; omit routine
+totals, monthly lists and coverage details, giving numbers when material or explicitly requested.
+Weight sums are not weight change; activity totals do not establish deficit, effective historical
+budget or causation. Missing values remain null, not zero.
 
 Return ONLY the JSON object, without a Markdown fence. Text fields may use paragraphs, lists, bold
 or tables. Every observation/interpretation finding needs known context evidence_ids; guidance may
@@ -1185,6 +1257,7 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 db.commit()
                 return
             row.claimed_at = _now()
+            logger.debug("expert_run_stage run_ref=%s stage=claimed", run_id.hex)
             if row.routing_version is None and row.connection_id is not None:
                 connection = db.get(AIProviderConnection, (owner_id, row.connection_id), populate_existing=True)
                 if connection is not None and connection.provider_kind == ProviderKind.CHATGPT_PLAN:
@@ -1251,6 +1324,10 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                 ),
             ).build(preferences)
             encoded = encode_context(context.model_dump(mode="json"))
+            logger.debug(
+                "expert_run_stage run_ref=%s stage=context_ready context_bytes=%d evidence_count=%d",
+                run_id.hex, len(encoded.encode("utf-8")), len(context.evidence_ids),
+            )
             if len(encoded.encode()) > MAX_CONTEXT_BYTES:
                 raise GenerationFailure("context_too_large")
             coverage_start, coverage_end = context.coverage_start, context.coverage_end
@@ -1720,6 +1797,11 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                     attempt_timeout = connection.timeout_seconds
                     attempt_compatible_tools_enabled = connection.compatible_tools_enabled
                 try:
+                    provider_started = time.monotonic()
+                    logger.debug(
+                        "expert_run_stage run_ref=%s stage=provider_dispatch provider_kind=%s route_position=%d",
+                        run_id.hex, candidate_kind.value, position,
+                    )
                     remaining = max(1, int(150 - (time.monotonic() - fallback_started)))
                     candidate_request = (subscription_request if candidate_kind == ProviderKind.CHATGPT_PLAN else request).model_copy(
                         update={"model_id": candidate["model_id"]},
@@ -1770,6 +1852,12 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                             request=candidate_request,
                             timeout_seconds=min(attempt_timeout, remaining),
                         )
+                    logger.debug(
+                        "expert_run_stage run_ref=%s stage=provider_response provider_kind=%s route_position=%d duration_ms=%d response_bytes=%d",
+                        run_id.hex, candidate_kind.value, position,
+                        max(0, min(86_400_000, round((time.monotonic() - provider_started) * 1000))),
+                        len(result.content.encode("utf-8")),
+                    )
                     winning_position = position
                     key = attempt_key
                     provider_kind = ProviderKind(candidate["provider_kind"])
@@ -1810,6 +1898,13 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
                                     )
                                 )
                         db.commit()
+                        if not exc.fallback_safe:
+                            _log_finalized_failure(
+                                run_id=run_id,
+                                provider_kind=candidate_kind.value,
+                                code=exc.code,
+                                duration_ms=_elapsed_ms(run.created_at, _now()),
+                            )
                     if not exc.fallback_safe:
                         raise
                     preview = RunPreview(owner_id, run_id)
@@ -1910,6 +2005,9 @@ def execute_run(owner_id: UUID, run_id: UUID) -> None:
         _failure(owner_id, run_id, "credential_unavailable")
     except ConnectionProblem:
         _failure(owner_id, run_id, "authorization_changed")
-    except Exception:
+    except Exception as exc:
         # Never surface raw provider/SQL/prompt exceptions from background work.
-        _failure(owner_id, run_id, "context_or_response_invalid")
+        _failure(
+            owner_id, run_id, "context_or_response_invalid",
+            exception_type=type(exc).__name__,
+        )

@@ -26,6 +26,7 @@ async function json(route: Route, value: unknown, status = 200): Promise<void> {
 }
 
 test('ChatGPT plan connects with a browser device code and saves a discovered model', async ({ page }) => {
+  await page.context().route('https://auth.openai.com/**', route => route.abort())
   await login(page)
   let connectionId = ''
   let attemptId = ''

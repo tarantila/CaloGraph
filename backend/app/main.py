@@ -1,7 +1,10 @@
+import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from importlib.metadata import version
 from time import perf_counter
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -14,6 +17,7 @@ from app.api.router import api_router
 from app.auth.password_policy import validate_password_blocklist
 from app.config import settings
 from app.database import engine
+from app.logging_config import configure_application_loggers
 from app.problem_types import DATA_EXPORT_BUSY, USER_OPERATION_BUSY
 from app.security_events import (
     log_security_event,
@@ -28,23 +32,37 @@ from app.services.rate_limit import (
     normalize_client_ip,
 )
 from app.services.user_operation_lock import InactiveUserOperation, UserOperationBusy
+from app.services.withings_scheduler_supervisor import WithingsSchedulerSupervisor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("calograph")
+configure_application_loggers(settings.app_log_level)
 REQUEST_ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 
 settings.validate_runtime_security()
 validate_password_blocklist()
 
+@asynccontextmanager
+async def app_lifespan(_: FastAPI) -> AsyncIterator[None]:
+    scheduler = WithingsSchedulerSupervisor()
+    scheduler.start()
+    try:
+        yield
+    finally:
+        scheduler.stop()
+        await asyncio.to_thread(scheduler.join)
+
+
 app = FastAPI(
     title="CaloGraph API",
-    version="0.7.0",
+    version=version("calograph-backend"),
     description=(
         "Lokale Analyse- und Import-API. CaloGraph greift nicht serverseitig auf Apple Health "
         "oder iCloud zu."
     ),
     docs_url=None,
     openapi_url=None,
+    lifespan=app_lifespan,
 )
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_host_list)
 app.include_router(api_router)

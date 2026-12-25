@@ -68,6 +68,50 @@ class AIRoutingService:
         rows.extend((item, False) for item in sorted(set(by_id) - listed, key=lambda value: value.bytes))
         return root, rows
 
+    def enable_new_ready_connection(self, connection: AIProviderConnection) -> None:
+        """Enroll a newly configured connection while the account operation is locked.
+
+        Persisted routing choices belong to the user and must survive later
+        configuration edits. Unlisted connections have no explicit routing
+        choice yet.
+        """
+        if connection.user_id != self._owner.id or connection.routing_initialized or not self._ready(connection):
+            return
+        root = self._db.get(AIRoutingConfiguration, self._owner.id, populate_existing=True)
+        if root is None:
+            active = self._db.get(AIActiveConnection, self._owner.id, populate_existing=True)
+            rows = [(active.connection_id, True)] if active and active.connection_id != connection.id else []
+            root = AIRoutingConfiguration(user_id=self._owner.id, configuration_version=1)
+            self._db.add(root)
+        else:
+            rows = [
+                (entry.connection_id, entry.enabled)
+                for entry in self._db.scalars(select(AIRoutingEntry).where(
+                    AIRoutingEntry.user_id == self._owner.id,
+                ).order_by(AIRoutingEntry.position))
+            ]
+            # Keep the existing active provider and its order. A draft may
+            # already have an incidental disabled row from an earlier save.
+            rows = [(identifier, enabled) for identifier, enabled in rows if identifier != connection.id]
+            rows.append((connection.id, True))
+            root.configuration_version += 1
+            root.updated_at = datetime.now(UTC)
+        if not any(identifier == connection.id for identifier, _ in rows):
+            rows.append((connection.id, True))
+        connection.routing_initialized = True
+        self._db.flush()
+        self._db.execute(delete(AIRoutingEntry).where(AIRoutingEntry.user_id == self._owner.id))
+        self._db.flush()
+        self._db.add_all(AIRoutingEntry(
+            user_id=self._owner.id, connection_id=identifier, position=position, enabled=enabled,
+        ) for position, (identifier, enabled) in enumerate(rows))
+        primary = next(identifier for identifier, enabled in rows if enabled)
+        legacy = self._db.get(AIActiveConnection, self._owner.id, populate_existing=True)
+        if legacy is None:
+            self._db.add(AIActiveConnection(user_id=self._owner.id, connection_id=primary))
+        else:
+            legacy.connection_id = primary
+
     def get(self, *, _operation_locked: bool = False) -> AIRoutingView:
         context = nullcontext() if _operation_locked else shared_user_operation(self._db, self._owner.id)
         with context:
@@ -137,7 +181,13 @@ class AIRoutingService:
                 return self.get(_operation_locked=True)
             if version != payload.expected_configuration_version:
                 raise ConnectionProblem("ai-routing-version-conflict", 409, "Die Anbieterreihenfolge wurde geändert. Bitte neu laden.")
+            for connection, _ in validated:
+                # Ready connections receive an explicit choice here. Unfinished
+                # connections can still be enrolled when setup completes.
+                if self._ready(connection):
+                    connection.routing_initialized = True
             if persisted_matches and root is not None:
+                self._db.commit()
                 return self.get(_operation_locked=True)
             if root is None:
                 root = AIRoutingConfiguration(user_id=self._owner.id, configuration_version=1)

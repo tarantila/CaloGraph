@@ -196,6 +196,13 @@ class ProviderConnectionService:
                 self._db.execute(delete(AIActiveConnection).where(
                     AIActiveConnection.user_id == self._owner.id, AIActiveConnection.connection_id == connection_id,
                 ))
+            else:
+                # The connection and its first routing choice are committed
+                # together under the same account operation lock.
+                from app.ai.routing import AIRoutingService
+
+                self._db.flush()
+                AIRoutingService(self._db, owner=self._owner).enable_new_ready_connection(record)
             self._db.commit()
             return self._view(record), created
 

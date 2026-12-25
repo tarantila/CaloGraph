@@ -147,11 +147,15 @@ const safeFailureKeys: Record<string, string> = {
   timeout: 'timeout', provider_deadline: 'timeout', rate_limited: 'rateLimited',
   context_too_large: 'contextTooLarge', authentication: 'authentication',
   credential_unavailable: 'credentialUnavailable', provider_unavailable: 'providerUnavailable',
+  tool_limit: 'toolLimit', tool_output_too_large: 'toolOutputTooLarge',
+  context_or_response_invalid: 'unexpectedFailure', authorization_changed: 'authorizationChanged',
+  invalid_evidence: 'unexpectedFailure', refusal: 'providerRefused',
+  unsupported_provider: 'unsupportedProvider', credential_preparation_busy: 'retrySoon',
 }
 function safeFailure(turn: RunView): string {
-  if (turn.state !== 'failed' || !turn.error_code) return ''
-  const key = safeFailureKeys[turn.error_code]
-  return key ? t(`expertChat.failures.${key}`) : ''
+  if (turn.state !== 'failed') return ''
+  const key = turn.error_code ? safeFailureKeys[turn.error_code] : undefined
+  return t(`expertChat.failures.${key ?? 'unexpectedFailure'}`)
 }
 const permissionDescription = computed(() => t('expertChat.permissionDescription', {
   provider: provider.value, model: setup.value?.connection?.model_id || '',

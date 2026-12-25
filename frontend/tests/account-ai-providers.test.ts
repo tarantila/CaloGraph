@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiMock, clipboardWriteMock } = vi.hoisted(() => ({ apiMock: vi.fn(), clipboardWriteMock: vi.fn() }))
 
-vi.mock('../src/api', () => ({
+vi.mock('../src/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/api')>(),
   api: apiMock,
-  ApiTransportError: class ApiTransportError extends Error {},
 }))
 
+import { ApiError } from '../src/api'
 import AccountAIProvidersView from '../src/views/AccountAIProvidersView.vue'
 import ChatGPTSubscriptionConnection from '../src/components/ChatGPTSubscriptionConnection.vue'
 import type { ProviderConnectionView } from '../src/generated/ai-contracts'
@@ -231,6 +232,59 @@ describe('AI provider account settings', () => {
     expect(wrapper.get('a').attributes('href')).toBe('https://auth.openai.com/codex/device')
     expect(wrapper.text()).not.toContain('access_token')
     expect(wrapper.text()).not.toContain('refresh_token')
+  })
+
+  it('backs off explicit busy polls without starting another authorization', async () => {
+    vi.useFakeTimers()
+    const expires = new Date(Date.now() + 300_000).toISOString()
+    let attemptId = ''
+    let polls = 0
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.endsWith('/poll') && options?.method === 'POST') {
+        polls++
+        throw new ApiError('busy', 409, undefined, undefined, 'urn:calograph:problem:user-operation-busy')
+      }
+      if (/\/authorizations\/[^/]+$/.test(path) && options?.method === 'PUT') {
+        attemptId = path.split('/').pop()!
+        return { id: attemptId, state: 'pending', created_at: new Date().toISOString(), expires_at: expires, next_poll_at: new Date(Date.now() - 1).toISOString(), poll_interval_seconds: 5, user_code: 'DEMO-CODE', verification_uri: 'https://auth.openai.com/codex/device' }
+      }
+      if (path === '/settings/ai/connections/plan-new') {
+        return { ...connection, id: 'plan-new', provider_kind: 'chatgpt_plan', model_id: null, enabled: false }
+      }
+      if (attemptId && path.endsWith(attemptId) && !options) {
+        return { id: attemptId, state: 'expired', created_at: new Date().toISOString(), expires_at: expires, next_poll_at: null, poll_interval_seconds: 5 }
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const wrapper = mount(ChatGPTSubscriptionConnection, { props: { connectionId: 'plan-new', existing: false, connection: null } })
+    mountedWrappers.push(wrapper)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(polls).toBe(1)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(polls).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(polls).toBe(2)
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(polls).toBe(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(polls).toBe(3)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(polls).toBe(4)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(polls).toBe(5)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(polls).toBe(5)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(polls).toBe(6)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(polls).toBe(8)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(polls).toBe(8)
+    expect(apiMock.mock.calls.filter(([path, options]) => path.endsWith(attemptId) && options?.method === 'PUT')).toHaveLength(1)
+    expect(apiMock.mock.calls.filter(([path, options]) => path.endsWith(attemptId) && !options)).toHaveLength(1)
+    expect(wrapper.text()).toContain('expired')
   })
 
   it.each(['immediate', 'recovered'])('polls the same attempt to completion and automatically loads its model catalog (%s)', async (mode) => {

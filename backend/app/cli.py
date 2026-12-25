@@ -21,6 +21,7 @@ from app.config import (
     settings,
 )
 from app.database import SessionLocal
+from app.logging_config import configure_application_loggers
 from app.models import (
     InstanceBootstrap,
     TrackingQualitySettings,
@@ -470,6 +471,7 @@ def run_yazio_scheduler(args: argparse.Namespace) -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    configure_application_loggers(settings.app_log_level)
     logger.info(
         "yazio_scheduler_started poll_seconds=%s jitter_minutes=%s",
         settings.yazio_scheduler_poll_seconds,

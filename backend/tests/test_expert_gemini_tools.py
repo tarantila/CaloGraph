@@ -82,7 +82,7 @@ def test_gemini_native_run_executes_real_canonical_tool_and_validates_evidence(
     route_version = None
     if routed:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
         ))
         route_version = route.configuration_version
@@ -327,7 +327,7 @@ def test_gemini_failure_after_accepted_tool_round_never_falls_back(
     )
     _grant_route_candidates(db, user, (primary, backup))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
@@ -381,7 +381,7 @@ def test_gemini_native_first_send_failure_can_use_authorized_routed_one_shot_fal
     )
     _grant_route_candidates(db, user, (primary, backup))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
@@ -434,7 +434,7 @@ def test_supported_gemini_fallback_is_native_even_after_ineligible_gemini_candid
     )
     _grant_route_candidates(db, user, (first, second))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (first, second)),
     ))
     run_id = _queue_for_connection(db, user, first, route_version=route.configuration_version)
@@ -603,7 +603,7 @@ def test_gemini_tool_loop_rechecks_bindings_after_read_before_followup_send(
         data_domains=("nutrition",), include_meal_names=False,
     ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
     ))
     run_id = _queue_for_connection(db, user, connection, route_version=route.configuration_version)

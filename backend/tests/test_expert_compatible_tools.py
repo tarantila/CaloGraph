@@ -84,7 +84,7 @@ def test_compatible_runs_use_correlated_tool_turns_and_run_local_evidence(
     route_version = None
     if routed:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
         ))
         route_version = route.configuration_version
@@ -284,7 +284,7 @@ def test_compatible_outbound_policy_is_rechecked_before_followup_send(
     )
     _grant_route_candidates(db, user, (connection, backup))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (connection, backup)),
     ))
     run_id = _queue_for_connection(db, user, connection, route_version=route.configuration_version)
@@ -586,7 +586,7 @@ def test_compatible_safe_initial_fallback_uses_each_candidate_configuration_and_
     )
     _grant_route_candidates(db, user, (primary, backup))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)

@@ -219,7 +219,7 @@ def test_native_meal_tool_round_accepts_only_its_actual_evidence(
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(
                 AIRoutingEntryPut(connection_id=api.id, enabled=True),
                 AIRoutingEntryPut(connection_id=plan.id, enabled=True),
@@ -332,7 +332,7 @@ def test_native_nutrient_coverage_tool_round_accepts_only_actual_evidence(
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(
                 AIRoutingEntryPut(connection_id=api.id, enabled=True),
                 AIRoutingEntryPut(connection_id=plan.id, enabled=True),
@@ -869,7 +869,7 @@ def test_targets_only_subscription_uses_native_tool_and_actual_target_evidence(
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
@@ -1080,7 +1080,7 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(
                 AIRoutingEntryPut(connection_id=api.id, enabled=True),
                 AIRoutingEntryPut(connection_id=plan.id, enabled=True),
@@ -1211,7 +1211,7 @@ def test_weight_only_and_mixed_native_runs_ground_only_actual_weight_evidence(
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
@@ -1355,7 +1355,7 @@ def test_activity_only_and_mixed_native_runs_ground_only_actual_activity_evidenc
                 policy_version=CONSENT_POLICY_VERSION,
             ))
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
                      AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
         ))
@@ -1672,7 +1672,7 @@ def test_route_change_after_first_plan_reply_blocks_tool_read(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=api.id, enabled=True),
                  AIRoutingEntryPut(connection_id=plan.id, enabled=True)),
     ))
@@ -1727,7 +1727,7 @@ def test_native_tool_failure_never_falls_back_after_chain_or_bad_envelope(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=plan.id, enabled=True),
                  AIRoutingEntryPut(connection_id=api.id, enabled=True)),
     ))
@@ -1934,7 +1934,7 @@ def test_non_tool_domain_subscription_uses_one_shot_without_tool_hint(db, user, 
     route_version = None
     if fallback:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=plan.id, enabled=True),),
         ))
         route_version = route.configuration_version

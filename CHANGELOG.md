@@ -5,7 +5,23 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0]
+
+### Added
+
+- Add Nutrition Expert conversations and analyses with per-provider data
+  permissions, configurable fallback order, document attachments, and dictation.
+- Stream responses in the conversation as providers generate them. The
+  experimental ChatGPT subscription connection uses a browser device-code flow.
+
 ### Fixed
+
+- Retry an explicitly busy ChatGPT device poll with a bounded delay, while
+  reconciling uncertain responses against the original authorization.
+- Restore automatic Withings synchronization in the backend with a
+  PostgreSQL-elected leader and account operation locks.
+- Activate a newly configured provider in the fallback order after its first
+  successful setup, preserving subsequent explicit routing choices.
 
 - Require the provider credential encryption key when Withings alone is enabled
   in production, including validation of the scheduler runtime configuration.
@@ -1038,7 +1054,8 @@ documented reverse-proxy configuration is already in use.
 - YAZIO credentials are stored encrypted.
 - Imports, targets, and analytics are consistently scoped to their user.
 
-[Unreleased]: https://github.com/tarantila/CaloGraph/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/tarantila/CaloGraph/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/tarantila/CaloGraph/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tarantila/CaloGraph/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/tarantila/CaloGraph/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/tarantila/CaloGraph/compare/v0.6.3...v0.6.4

@@ -80,15 +80,27 @@ async function configureSyntheticProvider(page: Page, kind: 'local' | 'gateway',
   const connection = await saved.json() as { id: string }
   await expect(page.locator('select[name="ai-model"] option[value="synthetic-nutrition-model"]')).toHaveCount(1)
   const modelSaved = page.waitForResponse(result => result.request().method() === 'PUT' && result.url().includes(`/settings/ai/connections/${connection.id}`))
+  const routingReloaded = page.waitForResponse(async result => {
+    if (result.request().method() !== 'GET' || !result.url().endsWith('/settings/ai/routing') || result.status() !== 200) return false
+    const routing = await result.json() as { entries: Array<{ connection_id: string; model_id: string | null; ready: boolean }> }
+    return routing.entries.some(item => item.connection_id === connection.id && item.model_id === 'synthetic-nutrition-model' && item.ready)
+  })
   await page.locator('select[name="ai-model"]').selectOption('synthetic-nutrition-model')
   expect((await modelSaved).status()).toBe(200)
+  await routingReloaded
+  await expect(page.locator('.routing-settings')).toHaveAttribute('aria-busy', 'false')
   return connection.id
 }
 
 async function enableRouting(page: Page, connectionId: string): Promise<void> {
+  const control = page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`)
+  await expect(control).toBeVisible()
+  await expect(control).toBeEnabled()
+  if (await control.isChecked()) return
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
-  await page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`).check()
+  await control.check()
   expect((await saved).status()).toBe(200)
+  await expect(control).toBeChecked()
 }
 
 async function grantProviderPermission(page: Page, connectionId: string): Promise<void> {
@@ -223,9 +235,7 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   expect((await actorResponse.json() as { is_admin: boolean }).is_admin).toBe(false)
   await page.goto('/konto/ki-anbieter')
   const connectionId = await configureSyntheticProvider(page, 'local')
-  const routing = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/settings/ai/routing'))
-  await page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`).check()
-  expect((await routing).ok()).toBe(true)
+  await expect(page.locator(`input[role="switch"][data-connection-id="${connectionId}"]`)).toBeChecked()
 
   const runRequests: { url: string; payload: Record<string, unknown> }[] = []
   let apiRequests = 0
@@ -276,14 +286,20 @@ test('Nutrition Expert conversations preserve permission, history and durable ru
   // Hold only the displayed read state pending; never dispatch another request.
   const pendingHistory = '**/api/v1/expert/conversations/*/turns?**'
   const pendingRun = '**/api/v1/expert/runs/*'
-  await page.route(pendingHistory, async route => {
-    const response = await route.fetch()
-    const body = await response.json() as { items: Array<Record<string, unknown>> }
-    await route.fulfill({ response, json: { ...body, items: body.items.map((item, index) => index === 0 ? { ...item, state: 'running', answer: null } : item) } })
-  })
-  await page.route(pendingRun, async route => {
-    const response = await route.fetch()
-    await route.fulfill({ response, json: { ...await response.json(), state: 'running', answer: null } })
+  const historyResponse = await page.request.get(runRequests[0]!.url.replace(/\/turns\/[^/]+$/, '/turns?limit=20'))
+  expect(historyResponse.status()).toBe(200)
+  const historySnapshot = await historyResponse.json() as { items: Array<Record<string, unknown>> }
+  expect(historySnapshot.items).toHaveLength(2)
+  const runSnapshots = new Map(historySnapshot.items.map(item => [String(item.id), item]))
+  // Snapshot before interception so unroute cannot race an upstream fetch.
+  await page.route(pendingHistory, route => route.fulfill({ json: {
+    ...historySnapshot,
+    items: historySnapshot.items.map((item, index) => index === 0 ? { ...item, state: 'running', answer: null } : item),
+  } }))
+  await page.route(pendingRun, route => {
+    const snapshot = runSnapshots.get(new URL(route.request().url()).pathname.split('/').pop()!)
+    expect(snapshot).toBeTruthy()
+    return route.fulfill({ json: { ...snapshot, state: 'running', answer: null } })
   })
   try {
     await page.reload()

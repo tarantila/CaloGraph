@@ -94,7 +94,7 @@ def test_anthropic_run_executes_tools_and_persists_only_actual_reads(
     route_version = None
     if routed:
         route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-            expected_configuration_version=0,
+            expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
             entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),),
         ))
         route_version = route.configuration_version
@@ -339,7 +339,7 @@ def test_anthropic_rechecks_all_authorization_before_followup_send(
         data_domains=("nutrition",), include_meal_names=False,
     ))
     routing = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=(AIRoutingEntryPut(connection_id=connection.id, enabled=True),
                  AIRoutingEntryPut(connection_id=backup.id, enabled=True)),
     ))
@@ -431,7 +431,7 @@ def test_anthropic_safe_initial_failure_can_fallback_but_accepted_tool_round_can
             policy_version=CONSENT_POLICY_VERSION,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
@@ -479,7 +479,7 @@ def test_anthropic_failure_after_accepted_tool_round_never_falls_back(
             policy_version=CONSENT_POLICY_VERSION,
         ))
     route = AIRoutingService(db, owner=user).put(AIRoutingPut(
-        expected_configuration_version=0,
+        expected_configuration_version=AIRoutingService(db, owner=user).get().configuration_version,
         entries=tuple(AIRoutingEntryPut(connection_id=item.id, enabled=True) for item in (primary, backup)),
     ))
     run_id = _queue_for_connection(db, user, primary, route_version=route.configuration_version)
