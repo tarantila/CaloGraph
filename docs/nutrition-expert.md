@@ -132,9 +132,13 @@ eaten, and the Expert should not invent missing facts. Ask it to identify gaps
 when they affect an answer.
 
 Answers are written as concise conversation, with a few useful findings rather
-than a domain-by-domain report. Important qualifications appear beside the
-claim they qualify. You can ask which source, dates, or coverage support an
-answer; the Expert will explain from the supplied records in plain language.
+than a domain-by-domain report. The Expert looks for relevant patterns and what
+they may mean for your stated goal instead of repeating dashboard values, then
+suggests practical next steps when the evidence supports them. It distinguishes
+possible explanations from causation and answers direct numeric questions
+precisely. Important qualifications appear beside the claim they qualify. You
+can ask which source, dates, or coverage support an answer; the Expert will
+explain from the supplied records in plain language.
 Tables and lists in an answer are formatted for reading on narrow screens.
 
 Answers are observations based on the available records, not diagnoses or
