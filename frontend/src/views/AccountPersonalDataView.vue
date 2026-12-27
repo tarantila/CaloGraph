@@ -442,7 +442,7 @@ onBeforeUnmount(() => {
               @blur="handleNutritionGoalHelpFocusOut"
               @click="toggleNutritionGoalHelp"
             >
-              <PhInfo :size="15" aria-hidden="true" />
+              <PhInfo :size="13" aria-hidden="true" />
             </button>
             <div
               v-show="nutritionGoalHelpOpen"
@@ -508,7 +508,7 @@ onBeforeUnmount(() => {
 .nutrition-goal-help-trigger {
   position: absolute;
   top: 50%;
-  left: calc(100% + 0.35rem);
+  left: 100%;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
@@ -516,11 +516,16 @@ onBeforeUnmount(() => {
   width: 1.5rem;
   height: 1.5rem;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--surface);
-  color: var(--ink);
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
+}
+
+.nutrition-goal-help-trigger:hover,
+.nutrition-goal-help-trigger:focus-visible {
+  color: var(--ink);
 }
 
 .nutrition-goal-help-trigger:focus-visible {
