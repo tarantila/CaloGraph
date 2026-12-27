@@ -226,12 +226,14 @@ def _wire_context(protocol: str, payload: dict) -> dict:
     return json.loads("".join(chunks))
 
 
-def _assert_profile_context(context: dict, domains: tuple[str, ...]) -> list[str]:
+def _assert_profile_context(
+    context: dict, domains: tuple[str, ...], *, nutrition_goal: str | None = None,
+) -> list[str]:
     citations = []
     if "profile" in domains:
         assert context["profile"] == {
             "evidence_id": "profile:current", "gender": None, "age_years": None,
-            "height_cm": None, "diet_type": "vegetarian", "nutrition_goal": "build_muscle",
+            "height_cm": None, "diet_type": "vegetarian", "nutrition_goal": nutrition_goal,
         }
         citations.append("profile:current")
     else:
@@ -548,7 +550,9 @@ def test_native_profile_context_respects_consent_and_account_ownership(
         payload = json.loads(kwargs["request_body"])
         seen.append(payload)
         assert len(seen) == 1
-        citations[:] = _assert_profile_context(_wire_context(protocol, payload), domains)
+        citations[:] = _assert_profile_context(
+            _wire_context(protocol, payload), domains, nutrition_goal="build_muscle",
+        )
         return _native_response(protocol, answer=_response_answer(citations))
 
     # Profile-only runs use the one-shot adapter. The targets-only case exercises
@@ -564,7 +568,7 @@ def test_native_profile_context_respects_consent_and_account_ownership(
     assert db.get(UserProfile, other.id, populate_existing=True).nutrition_goal == "lose_weight"
     stored = db.get(ExpertRun, (owner.id, run_id))
     assert stored is not None
-    assert _assert_profile_context(stored.context, domains) == citations
+    assert _assert_profile_context(stored.context, domains, nutrition_goal="build_muscle") == citations
     with SessionLocal() as reload_db:
         reloaded_owner = reload_db.get(User, owner.id)
         assert reloaded_owner is not None
