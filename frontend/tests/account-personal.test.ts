@@ -77,7 +77,7 @@ describe('AccountPersonalDataView', () => {
     const form = wrapper.get('form.account-form-grid')
     expect(introduction.element.nextElementSibling).toBe(form.element)
     expect(wrapper.find('textarea[name="health_notes"]').element).toBeTruthy()
-    expect(wrapper.findAll('form > label.field').map((field) => field.find('span').text())).toEqual([
+    expect(wrapper.findAll('form > .field, form > label.field').map((field) => field.find('label, span').text())).toEqual([
       'Name', 'Geschlecht', 'Geburtsdatum', 'Größe (cm)', 'Ernährungsweise',
       'Ernährungsziel', 'Unverträglichkeiten', 'Gesundheitliche Hinweise',
     ])
@@ -86,7 +86,7 @@ describe('AccountPersonalDataView', () => {
     expect(wrapper.get('textarea[name="health_notes"]').attributes('placeholder')).toBe(
       'z. B. Medikamente oder gesundheitliche Besonderheiten, die bei Auswertungen berücksichtigt werden sollen',
     )
-    expect(wrapper.findAll('form > label.field small')).toHaveLength(2)
+    expect(wrapper.findAll('form > label.field small')).toHaveLength(1)
     expect(wrapper.find('.date-input-picker-button svg').exists()).toBe(true)
 
 
@@ -156,8 +156,78 @@ describe('AccountPersonalDataView', () => {
     expect(wrapper.findAll<HTMLSelectElement>('select[name="nutrition_goal"] option').map((option) => option.text())).toEqual([
       'Not specified', 'Lose weight', 'Maintain weight', 'Gain weight', 'Build muscle', 'Eat a balanced diet',
     ])
-    expect(wrapper.findAll('form > label.field small').at(-1)?.text()).toContain('only when you allow profile data')
+    expect(wrapper.get('[data-testid="nutrition-goal-help-trigger"]').attributes('aria-label')).toBe('Nutrition goal information')
+    expect(wrapper.get('[data-testid="nutrition-goal-help-tooltip"]').text()).toContain('only when you allow profile data')
     wrapper.unmount()
+  })
+
+  it('keeps goal information visible while focused and supports click, Escape and outside dismissal', async () => {
+    mockProfileApi()
+    const wrapper = mount(AccountPersonalDataView, { attachTo: document.body })
+    await flushPromises()
+    const trigger = wrapper.get<HTMLButtonElement>('[data-testid="nutrition-goal-help-trigger"]')
+    const tooltip = wrapper.get('[role="tooltip"]')
+    const region = wrapper.get('#nutrition-goal-help-region')
+    try {
+      expect(tooltip.isVisible()).toBe(false)
+      trigger.element.focus()
+      await wrapper.vm.$nextTick()
+      expect(tooltip.isVisible()).toBe(true)
+      expect(trigger.attributes('aria-expanded')).toBe('true')
+
+      await region.trigger('pointerleave')
+      expect(tooltip.isVisible()).toBe(true)
+      wrapper.get<HTMLSelectElement>('select[name="nutrition_goal"]').element.focus()
+      await wrapper.vm.$nextTick()
+      expect(tooltip.isVisible()).toBe(false)
+
+      await trigger.trigger('click')
+      expect(tooltip.isVisible()).toBe(true)
+      await trigger.trigger('click')
+      expect(tooltip.isVisible()).toBe(false)
+      await trigger.trigger('click')
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await wrapper.vm.$nextTick()
+      expect(tooltip.isVisible()).toBe(false)
+
+      await trigger.trigger('click')
+      tooltip.element.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      await wrapper.vm.$nextTick()
+      expect(tooltip.isVisible()).toBe(true)
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      await wrapper.vm.$nextTick()
+      expect(tooltip.isVisible()).toBe(false)
+      expect(apiMock.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('delays hover information and cancels pending hover on leave or unmount', async () => {
+    mockProfileApi()
+    const wrapper = mount(AccountPersonalDataView, { attachTo: document.body })
+    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const trigger = wrapper.get('[data-testid="nutrition-goal-help-trigger"]')
+    const tooltip = wrapper.get('[role="tooltip"]')
+    try {
+      await trigger.trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(249)
+      expect(tooltip.isVisible()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(tooltip.isVisible()).toBe(true)
+      await wrapper.get('#nutrition-goal-help-region').trigger('pointerleave')
+      expect(tooltip.isVisible()).toBe(false)
+
+      await trigger.trigger('mouseenter')
+      await wrapper.get('#nutrition-goal-help-region').trigger('pointerleave')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(tooltip.isVisible()).toBe(false)
+      await trigger.trigger('mouseenter')
+    } finally {
+      wrapper.unmount()
+    }
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('maps persisted legacy profile values to not specified and clears them on save', async () => {

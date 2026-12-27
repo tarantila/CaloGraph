@@ -713,6 +713,7 @@ const de = {
     heightRange: 'Die Größe muss über 0 und darf höchstens 300 cm sein.',
     diet: 'Ernährungsweise',
     nutritionGoal: 'Ernährungsziel',
+    nutritionGoalHelpLabel: 'Hinweis zum Ernährungsziel',
     nutritionGoalHelp: 'Der Nutrition Expert kann dieses Ziel nur verwenden, wenn du Profildaten in seinen Berechtigungen freigibst. Kalorien- und Nährstoffziele werden dadurch nicht automatisch geändert.',
     nutritionGoalOptions: {
       lose_weight: 'Abnehmen',

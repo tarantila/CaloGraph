@@ -626,6 +626,7 @@ const en = {
     heightRange: 'Height must be greater than 0 and no more than 300 cm.',
     diet: 'Diet',
     nutritionGoal: 'Nutrition goal',
+    nutritionGoalHelpLabel: 'Nutrition goal information',
     nutritionGoalHelp: 'The Nutrition Expert can use this goal only when you allow profile data in its permissions. Calorie and nutrient targets will not change automatically.',
     nutritionGoalOptions: {
       lose_weight: 'Lose weight',
