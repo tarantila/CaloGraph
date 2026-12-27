@@ -8,12 +8,15 @@ import { i18n } from '../i18n'
 import {
   normalizeDietType,
   normalizeGender,
+  normalizeNutritionGoal,
   PROFILE_DIET_OPTIONS,
   PROFILE_GENDER_OPTIONS,
+  PROFILE_NUTRITION_GOAL_OPTIONS,
   type DietType,
   type Gender,
   type ProfileDietValue,
   type ProfileGenderValue,
+  type ProfileNutritionGoalValue,
 } from '../profile-options'
 import { useAuthStore } from '../stores/auth'
 import { useProfilePreferences } from '../composables/useProfilePreferences'
@@ -36,6 +39,7 @@ interface PersonalProfile {
   birth_date: string | null
   height_cm: number | string | null
   diet_type: DietType | string | null
+  nutrition_goal: string | null
   health_notes: string | null
   intolerances: string | null
 }
@@ -46,6 +50,7 @@ interface PersonalForm {
   birth_date: string
   height_cm: string | number
   diet_type: ProfileDietValue
+  nutrition_goal: ProfileNutritionGoalValue
   health_notes: string
   intolerances: string
 }
@@ -56,6 +61,7 @@ const form = reactive<PersonalForm>({
   birth_date: '',
   height_cm: '',
   diet_type: '',
+  nutrition_goal: '',
   health_notes: '',
   intolerances: '',
 })
@@ -138,6 +144,7 @@ function hydrate(value: PersonalProfile): void {
   form.birth_date = value.birth_date ?? ''
   form.height_cm = value.height_cm == null ? '' : String(value.height_cm)
   form.diet_type = normalizeDietType(value.diet_type)
+  form.nutrition_goal = normalizeNutritionGoal(value.nutrition_goal)
   form.health_notes = value.health_notes ?? ''
   form.intolerances = value.intolerances ?? ''
   if (unitSystem.value === 'imperial') syncImperialHeight()
@@ -194,6 +201,7 @@ function payload(): PersonalProfile {
     birth_date: form.birth_date || null,
     height_cm: heightForPayload(),
     diet_type: normalizeDietType(form.diet_type) || null,
+    nutrition_goal: normalizeNutritionGoal(form.nutrition_goal) || null,
     health_notes: form.health_notes.trim() || null,
     intolerances: form.intolerances.trim() || null,
   }
@@ -350,6 +358,16 @@ onBeforeUnmount(() => {
               {{ t(option.label) }}
             </option>
           </select>
+        </label>
+
+        <label class="field">
+          <span>{{ t('accountPersonal.nutritionGoal') }}</span>
+          <select v-model="form.nutrition_goal" name="nutrition_goal" :disabled="saving">
+            <option v-for="option in PROFILE_NUTRITION_GOAL_OPTIONS" :key="option.value" :value="option.value">
+              {{ t(option.label) }}
+            </option>
+          </select>
+          <small>{{ t('accountPersonal.nutritionGoalHelp') }}</small>
         </label>
 
         <label class="field full">

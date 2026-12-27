@@ -30,6 +30,7 @@ PERSONAL_PROFILE_FIELDS = (
     "birth_date",
     "height_cm",
     "diet_type",
+    "nutrition_goal",
     "health_notes",
     "intolerances",
 )
@@ -55,10 +56,12 @@ def _as_portable_version_archive(export_content: bytes, version: int) -> bytes:
                     target_data.pop("target_weight_min_kg", None)
                     target_data.pop("target_weight_max_kg", None)
                 content = json.dumps(targets_data).encode()
-            elif name == "profile.json" and version == 1:
+            elif name == "profile.json" and version < 4:
                 profile_data = json.loads(content)
-                for field in PERSONAL_PROFILE_FIELDS:
-                    profile_data.pop(field)
+                profile_data.pop("nutrition_goal", None)
+                if version == 1:
+                    for field in PERSONAL_PROFILE_FIELDS:
+                        profile_data.pop(field, None)
                 content = json.dumps(profile_data).encode()
             target.writestr(name, content)
     return versioned_archive.getvalue()
@@ -221,7 +224,8 @@ def test_security_audit_retention_removes_old_events(client, user, db) -> None:
     assert db.query(SecurityAuditEvent).filter_by(event="auth.login.failed").count() == 0
 
 
-def test_portable_backup_preview_apply_is_idempotent(client, user, db) -> None:
+@pytest.mark.parametrize("exported_goal", ["balanced_nutrition", None])
+def test_portable_backup_preview_apply_is_idempotent(client, user, db, exported_goal) -> None:
     user.language = "en"
     user.timezone = "UTC"
     db.add(
@@ -232,10 +236,15 @@ def test_portable_backup_preview_apply_is_idempotent(client, user, db) -> None:
             birth_date=date(1990, 4, 5),
             height_cm=Decimal("171.25"),
             diet_type="pescetarian",
+            nutrition_goal=exported_goal,
             health_notes="Portable health note",
             intolerances="Portable intolerance",
         )
     )
+    other = User(username="portable-goal-other", password_hash="synthetic-unused-hash")
+    db.add(other)
+    db.flush()
+    db.add(UserProfile(user_id=other.id, nutrition_goal="gain_weight"))
     db.commit()
     csrf = _login(client, "admin")
     export = client.get("/api/v1/settings/export")
@@ -249,6 +258,7 @@ def test_portable_backup_preview_apply_is_idempotent(client, user, db) -> None:
     profile.birth_date = None
     profile.height_cm = None
     profile.diet_type = None
+    profile.nutrition_goal = "build_muscle" if exported_goal is None else None
     profile.health_notes = None
     profile.intolerances = None
     db.commit()
@@ -286,6 +296,8 @@ def test_portable_backup_preview_apply_is_idempotent(client, user, db) -> None:
     assert restored_profile.birth_date == date(1990, 4, 5)
     assert restored_profile.height_cm == Decimal("171.25")
     assert restored_profile.diet_type == "pescetarian"
+    assert restored_profile.nutrition_goal == exported_goal
+    assert db.get(UserProfile, other.id).nutrition_goal == "gain_weight"
     assert restored_profile.health_notes == "Portable health note"
     assert restored_profile.intolerances == "Portable intolerance"
 
@@ -347,7 +359,7 @@ def test_portable_v3_target_weight_round_trip(
     with ZipFile(io.BytesIO(export.content)) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         exported_targets = json.loads(archive.read("targets.json"))
-    assert manifest["format_version"] == 3
+    assert manifest["format_version"] == 4
     assert exported_targets[0]["target_weight_min_kg"] == (
         None if minimum is None else f"{minimum:.3f}"
     )
@@ -546,6 +558,7 @@ def test_portable_backup_v1_preserves_existing_personal_profile(
         "birth_date": date(1980, 1, 2),
         "height_cm": Decimal("180.00"),
         "diet_type": "vegetarian",
+        "nutrition_goal": "maintain_weight",
         "health_notes": "Existing note",
         "intolerances": "Existing intolerance",
     }
@@ -601,14 +614,17 @@ def test_portable_backup_v1_does_not_create_personal_profile(
     assert db.get(UserProfile, user.id) is None
 
 
-def test_portable_backup_v2_null_profile_is_current_user_scoped(
+@pytest.mark.parametrize("version", [2, 3])
+def test_portable_backup_legacy_profile_without_goal_is_current_user_scoped(
     client,
     user,
     db,
+    version: int,
 ) -> None:
     csrf = _login(client, "admin")
     export = client.get("/api/v1/settings/export")
     assert export.status_code == 200
+    legacy_archive = _as_portable_version_archive(export.content, version)
     db.add(
         UserProfile(
             user_id=user.id,
@@ -617,6 +633,7 @@ def test_portable_backup_v2_null_profile_is_current_user_scoped(
             birth_date=date(1990, 1, 1),
             height_cm=Decimal("170.00"),
             diet_type="vegan",
+            nutrition_goal="build_muscle",
             health_notes="Clear this note",
             intolerances="Clear this intolerance",
         )
@@ -631,6 +648,7 @@ def test_portable_backup_v2_null_profile_is_current_user_scoped(
         UserProfile(
             user_id=other.id,
             display_name="Other profile remains",
+            nutrition_goal="gain_weight",
             health_notes="Other note remains",
         )
     )
@@ -639,7 +657,7 @@ def test_portable_backup_v2_null_profile_is_current_user_scoped(
     apply = client.post(
         "/api/v1/import/calo/apply",
         headers={"X-CSRF-Token": csrf},
-        files={"file": ("v2-backup.zip", export.content, "application/zip")},
+        files={"file": (f"v{version}-backup.zip", legacy_archive, "application/zip")},
     )
 
     assert apply.status_code == 200
@@ -652,6 +670,7 @@ def test_portable_backup_v2_null_profile_is_current_user_scoped(
     assert other_stored is not None
     assert other_stored.display_name == "Other profile remains"
     assert other_stored.health_notes == "Other note remains"
+    assert other_stored.nutrition_goal == "gain_weight"
 
 
 @pytest.mark.parametrize(
@@ -659,10 +678,11 @@ def test_portable_backup_v2_null_profile_is_current_user_scoped(
     [
         {"gender": "PRIVATE-invalid-gender"},
         {"birth_date": "2999-01-01"},
+        {"nutrition_goal": "PRIVATE-invalid-goal"},
         {"PRIVATE-unknown-field": "PRIVATE-unknown-value"},
     ],
 )
-def test_portable_backup_v2_strictly_rejects_invalid_personal_profile(
+def test_portable_backup_v4_strictly_rejects_invalid_personal_profile(
     client,
     user,
     profile_patch,
@@ -684,11 +704,60 @@ def test_portable_backup_v2_strictly_rejects_invalid_personal_profile(
     response = client.post(
         "/api/v1/import/calo/preview",
         headers={"X-CSRF-Token": csrf},
-        files={"file": ("invalid-v2-profile.zip", invalid.getvalue(), "application/zip")},
+        files={"file": ("invalid-v4-profile.zip", invalid.getvalue(), "application/zip")},
     )
 
     assert response.status_code == 422
     assert "PRIVATE-" not in response.text
+
+
+def test_portable_v3_profile_rejects_goal_added_after_export(client, user) -> None:
+    del user
+    csrf = _login(client, "admin")
+    export = client.get("/api/v1/settings/export")
+    assert export.status_code == 200
+    legacy = _as_portable_version_archive(export.content, 3)
+    invalid = io.BytesIO()
+    with ZipFile(io.BytesIO(legacy)) as source, ZipFile(invalid, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "profile.json":
+                profile_data = json.loads(content)
+                profile_data["nutrition_goal"] = "lose_weight"
+                content = json.dumps(profile_data).encode()
+            target.writestr(name, content)
+
+    response = client.post(
+        "/api/v1/import/calo/preview",
+        headers={"X-CSRF-Token": csrf},
+        files={"file": ("v3-with-goal.zip", invalid.getvalue(), "application/zip")},
+    )
+
+    assert response.status_code == 422
+
+
+def test_portable_v4_profile_requires_nullable_nutrition_goal_field(client, user) -> None:
+    del user
+    csrf = _login(client, "admin")
+    export = client.get("/api/v1/settings/export")
+    assert export.status_code == 200
+    invalid = io.BytesIO()
+    with ZipFile(io.BytesIO(export.content)) as source, ZipFile(invalid, "w") as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "profile.json":
+                profile_data = json.loads(content)
+                profile_data.pop("nutrition_goal")
+                content = json.dumps(profile_data).encode()
+            target.writestr(name, content)
+
+    response = client.post(
+        "/api/v1/import/calo/preview",
+        headers={"X-CSRF-Token": csrf},
+        files={"file": ("v4-without-goal.zip", invalid.getvalue(), "application/zip")},
+    )
+
+    assert response.status_code == 422
 
 
 def test_portable_preview_rejects_oversized_jsonl_line(client, user, monkeypatch) -> None:

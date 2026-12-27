@@ -19,11 +19,15 @@ from app.expert.context import (
     _Target,
     _validate_micronutrient_chunk,
 )
-from app.expert.context_contracts import MicronutrientCoverage, ProviderCoverage
+from app.expert.context_contracts import (
+    ExpertProfileContext,
+    MicronutrientCoverage,
+    ProviderCoverage,
+)
 from app.expert.preferences import DEFAULT_DATA_DOMAINS, ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut, ExpertPreferencesView
 from app.micronutrients import MICRONUTRIENTS
-from app.models import User
+from app.models import User, UserProfile
 from app.nutrition.enums import (
     CoverageState,
     LineageState,
@@ -175,6 +179,35 @@ def test_context_builder_skips_disabled_categories(db: Session, user: User, monk
     assert result.health_context is not None
     assert result.health_context.notes == "synthetic note"
     assert seen == [(False, True)]
+
+
+def test_context_exposes_nutrition_goal_only_with_profile_permission(db: Session, user: User) -> None:
+    db.add(UserProfile(user_id=user.id, nutrition_goal="maintain_weight", health_notes="Synthetic note"))
+    db.commit()
+    builder = ContextBuilder(db, user)
+
+    profile_context = builder.build(ExpertPreferencesView(
+        data_domains=("profile",), include_meal_names=False, configuration_version=1,
+    ))
+    assert profile_context.profile is not None
+    assert profile_context.profile.nutrition_goal == "maintain_weight"
+    assert profile_context.profile.evidence_id == "profile:current"
+    assert "maintain_weight" in profile_context.model_dump_json()
+
+    health_only_context = builder.build(ExpertPreferencesView(
+        data_domains=("health_context",), include_meal_names=False, configuration_version=1,
+    ))
+    assert health_only_context.profile is None
+    assert health_only_context.health_context is not None
+    assert "maintain_weight" not in health_only_context.model_dump_json()
+
+
+def test_legacy_profile_context_without_goal_remains_loadable() -> None:
+    context = ExpertProfileContext.model_validate({
+        "evidence_id": "profile:current", "gender": None, "age_years": None,
+        "height_cm": None, "diet_type": None,
+    })
+    assert context.nutrition_goal is None
 
 
 def test_targets_enabled_does_not_read_activity_or_expose_activity_budget(

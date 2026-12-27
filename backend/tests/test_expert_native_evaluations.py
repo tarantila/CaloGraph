@@ -31,7 +31,7 @@ from app.database import SessionLocal
 from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.runs import ExpertRunService
-from app.models import ExpertRun, User
+from app.models import ExpertRun, User, UserProfile
 from app.nutrition.models import NutritionConsumptionEvent, NutritionFieldObservation
 from app.services.analysis_demo import seed_analysis_demo
 from app.services.apple_health_nutrition_ingestion import apple_health_source_instance_id
@@ -231,12 +231,13 @@ def _assert_profile_context(context: dict, domains: tuple[str, ...]) -> list[str
     if "profile" in domains:
         assert context["profile"] == {
             "evidence_id": "profile:current", "gender": None, "age_years": None,
-            "height_cm": None, "diet_type": "vegetarian",
+            "height_cm": None, "diet_type": "vegetarian", "nutrition_goal": "build_muscle",
         }
         citations.append("profile:current")
     else:
         assert context["profile"] is None
         assert "vegetarian" not in json.dumps(context)
+        assert "build_muscle" not in json.dumps(context)
     if "health_context" in domains:
         assert context["health_context"] == {
             "evidence_id": "health_context:current",
@@ -248,7 +249,7 @@ def _assert_profile_context(context: dict, domains: tuple[str, ...]) -> list[str
         assert "Synthetic note about meal timing" not in json.dumps(context)
         assert "lactose" not in json.dumps(context)
     serialized = json.dumps(context)
-    for foreign in ("pescetarian", "Other account synthetic note", "other-account-only"):
+    for foreign in ("pescetarian", "Other account synthetic note", "other-account-only", "lose_weight"):
         assert foreign not in serialized
     return citations
 
@@ -525,6 +526,11 @@ def test_native_profile_context_respects_consent_and_account_ownership(
     domains: tuple[str, ...],
 ) -> None:
     owner, other = persist_profile_context(db)
+    owner_profile = db.get(UserProfile, owner.id)
+    other_profile = db.get(UserProfile, other.id)
+    assert owner_profile is not None and other_profile is not None
+    owner_profile.nutrition_goal, other_profile.nutrition_goal = "build_muscle", "lose_weight"
+    db.commit()
     facts_before = quality_facts(db, owner, other)
     monkeypatch.setattr(expert_context, "datetime", _FixedContextDateTime)
     connection = _quality_connection(db, owner, protocol, provider)
@@ -554,6 +560,8 @@ def test_native_profile_context_respects_consent_and_account_ownership(
     assert len(seen) == 1, outcome.error_code
     assert outcome.state == "succeeded", outcome.error_code
     assert quality_facts(db, owner, other) == facts_before
+    assert db.get(UserProfile, owner.id, populate_existing=True).nutrition_goal == "build_muscle"
+    assert db.get(UserProfile, other.id, populate_existing=True).nutrition_goal == "lose_weight"
     stored = db.get(ExpertRun, (owner.id, run_id))
     assert stored is not None
     assert _assert_profile_context(stored.context, domains) == citations

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.api import settings as settings_api
-from app.models import User, UserProfile
+from app.models import NutritionTarget, User, UserProfile
 
 PASSWORD = "correct-horse-battery-staple"
 PROFILE_FIELDS = {
@@ -15,6 +15,7 @@ PROFILE_FIELDS = {
     "birth_date",
     "height_cm",
     "diet_type",
+    "nutrition_goal",
     "health_notes",
     "intolerances",
 }
@@ -79,6 +80,7 @@ def test_personal_profile_put_trims_and_persists_every_field(
             "birth_date": "1815-12-10",
             "height_cm": "165.50",
             "diet_type": "vegetarian",
+            "nutrition_goal": "balanced_nutrition",
             "health_notes": "  Freiwilliger Hinweis  ",
             "intolerances": "  Laktose  ",
         },
@@ -91,6 +93,7 @@ def test_personal_profile_put_trims_and_persists_every_field(
     assert body["birth_date"] == "1815-12-10"
     assert Decimal(str(body["height_cm"])) == Decimal("165.50")
     assert body["diet_type"] == "vegetarian"
+    assert body["nutrition_goal"] == "balanced_nutrition"
     assert body["health_notes"] == "Freiwilliger Hinweis"
     assert body["intolerances"] == "Laktose"
 
@@ -98,6 +101,7 @@ def test_personal_profile_put_trims_and_persists_every_field(
     stored = db.get(UserProfile, user.id)
     assert stored is not None
     assert stored.display_name == "Ada Lovelace"
+    assert stored.nutrition_goal == "balanced_nutrition"
     assert stored.health_notes == "Freiwilliger Hinweis"
     assert stored.created_at is not None
     assert stored.updated_at is not None
@@ -162,6 +166,11 @@ def test_personal_profile_put_is_full_replacement_and_can_clear_every_field(
         ("diet_type", "pescetarian"),
         ("diet_type", "other"),
         ("diet_type", "prefer_not_to_say"),
+        ("nutrition_goal", "lose_weight"),
+        ("nutrition_goal", "maintain_weight"),
+        ("nutrition_goal", "gain_weight"),
+        ("nutrition_goal", "build_muscle"),
+        ("nutrition_goal", "balanced_nutrition"),
     ],
 )
 def test_personal_profile_accepts_defined_enum_values(
@@ -179,7 +188,7 @@ def test_personal_profile_accepts_defined_enum_values(
     assert response.json()[field] == value
 
 
-@pytest.mark.parametrize("field", ["gender", "diet_type"])
+@pytest.mark.parametrize("field", ["gender", "diet_type", "nutrition_goal"])
 def test_personal_profile_rejects_unknown_enum_without_echoing_it(
     client: TestClient,
     user: User,
@@ -208,6 +217,53 @@ def test_personal_profile_rejects_unknown_fields(
     assert response.status_code == 422
     assert response.json()["type"] == "urn:calograph:problem:validation-error"
     assert "PRIVATE-value" not in response.text
+
+
+def test_personal_profile_omission_preserves_only_existing_nutrition_goal(
+    client: TestClient, user: User, db: Session,
+) -> None:
+    db.add(UserProfile(user_id=user.id, display_name="Old", nutrition_goal="maintain_weight"))
+    db.commit()
+    csrf = _login(client)
+
+    response = _put_profile(client, csrf, {"display_name": "Updated"})
+
+    assert response.status_code == 200
+    assert response.json()["display_name"] == "Updated"
+    assert response.json()["nutrition_goal"] == "maintain_weight"
+    assert response.json()["gender"] is None
+    assert response.json()["diet_type"] is None
+
+    cleared = _put_profile(client, csrf, {"nutrition_goal": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["nutrition_goal"] is None
+    db.expire_all()
+    assert db.get(UserProfile, user.id).nutrition_goal is None
+
+
+def test_saving_nutrition_goal_does_not_change_numeric_targets(
+    client: TestClient, user: User, db: Session,
+) -> None:
+    target = NutritionTarget(
+        user_id=user.id, valid_from=date(2020, 1, 1), calories_kcal=Decimal("2100"),
+        protein_g=Decimal("115"), carbs_g=Decimal("230"), fat_g=Decimal("70"),
+        fiber_g=Decimal("28"),
+    )
+    db.add(target)
+    db.commit()
+    csrf = _login(client)
+
+    response = _put_profile(client, csrf, {"nutrition_goal": "lose_weight"})
+
+    assert response.status_code == 200
+    db.expire_all()
+    stored_target = db.get(NutritionTarget, target.id)
+    assert stored_target is not None
+    assert stored_target.calories_kcal == Decimal("2100.000")
+    assert stored_target.protein_g == Decimal("115.000")
+    assert stored_target.carbs_g == Decimal("230.000")
+    assert stored_target.fat_g == Decimal("70.000")
+    assert stored_target.fiber_g == Decimal("28.000")
 
 
 def test_personal_profile_accepts_today_and_past_but_rejects_future_birth_date(

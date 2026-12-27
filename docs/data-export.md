@@ -8,9 +8,10 @@ noch URL-Parameter erweitern diesen Umfang.
 ## Format
 
 Das Archiv verwendet das stabile Format `calograph-data-export`. Neue Exporte
-verwenden `format_version` `3`; der Import akzeptiert weiterhin die Versionen
-`1`, `2` und `3`. `manifest.json` enthält Format, Versionsnummer,
-Erstellungszeitpunkt, Anwendung, Anwendungsversion und die enthaltenen Dateien.
+verwenden `format_version` `4`; der Import akzeptiert weiterhin die Versionen
+`1`, `2` und `3` sowie die neue Version `4`. `manifest.json` enthält Format,
+Versionsnummer, Erstellungszeitpunkt, Anwendung, Anwendungsversion und die
+enthaltenen Dateien.
 
 | Datei | Inhalt |
 | --- | --- |
@@ -36,15 +37,15 @@ Der Export ist kein Datenbank-Dump. Das validierte CaloGraph-Archiv kann
 über den dokumentierten Vorschau-/Importpfad in das aktuell angemeldete eigene
 Konto eingespielt werden; dabei werden keine Authentifizierungsdaten oder
 YAZIO-Zugangsdaten übernommen.
-Version-2- und Version-3-Archive können freiwillige Gesundheitsnotizen,
+Archive ab Version 2 können freiwillige Gesundheitsnotizen,
 Intoleranzen und weitere persönliche Profilangaben enthalten. Sie sind deshalb
 wie andere vertrauliche Ernährungs- und Gesundheitsdaten vor unberechtigtem
 Zugriff zu schützen.
 
 Die persönliche Dashboard-Anzeige **„Über Budget hervorheben“** ist eine
 präsentationsbezogene Einstellung und wird bewusst nicht exportiert. Portable
-Archive bleiben dadurch im stabilen Format 3; beim Import älterer oder neuerer
-Archive bleibt diese Einstellung unverändert und fällt für neue Konten auf
+Archive enthalten diese Einstellung auch in Format 4 nicht; beim Import älterer
+oder neuerer Archive bleibt sie unverändert und fällt für neue Konten auf
 `false` zurück.
 
 ## Streaming und Parallelität
@@ -75,13 +76,18 @@ Formelpräfixen werden gegen Spreadsheet-Formelausführung geschützt.
 
 Eine CaloGraph-Datensicherung kann nach vollständiger Validierung zunächst als
 Vorschau und anschließend atomar in das eigene Konto importiert werden. Das
-Importformat ist ausschließlich `calograph-data-export`; Version `3` wird
+Importformat ist ausschließlich `calograph-data-export`; Version `4` wird
 streng validiert und restauriert persönliche Profilfelder vollständig,
-einschließlich expliziter `null`-Werte. In `targets.json` enthält jeder
-Version-3-Eintrag die expliziten kanonischen Kilogrammfelder
+einschließlich expliziter `null`-Werte. Neu ist das optionale Ernährungsziel
+`nutrition_goal` in `profile.json`: `lose_weight`, `maintain_weight`,
+`gain_weight`, `build_muscle` oder `balanced_nutrition`. Es verändert keine
+Kalorien- oder Nährstoffvorgaben automatisch. Die Versionen 2 und 3 enthalten
+dieses Feld nicht und restaurieren das Ernährungsziel als `null`; unbekannte
+Profilfelder bleiben in diesen älteren Formaten ungültig. In `targets.json`
+enthält jeder Eintrag ab Version 3 die expliziten kanonischen Kilogrammfelder
 `target_weight_min_kg` und `target_weight_max_kg`; sie sind gemeinsam `null`,
 ein exakter Wert oder ein geordneter Bereich. Fehlende oder ungültige
-Zielgewichtsgrenzen machen ein Version-3-Archiv ungültig. Version `2` und
+Zielgewichtsgrenzen machen Archive ab Version 3 ungültig. Version `2` und
 Version `1` bleiben abwärtskompatibel importierbar, enthalten keine
 Zielgewichtsfelder und restaurieren daher Zielgewichte als `null`. Version `1`
 enthält keine persönlichen Profilfelder; beim Import bleiben eventuell bereits

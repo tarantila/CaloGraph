@@ -522,6 +522,9 @@ DietType = Literal[
     "other",
     "prefer_not_to_say",
 ]
+NutritionGoal = Literal[
+    "lose_weight", "maintain_weight", "gain_weight", "build_muscle", "balanced_nutrition",
+]
 
 
 class PersonalProfilePayload(BaseModel):
@@ -534,6 +537,7 @@ class PersonalProfilePayload(BaseModel):
         default=None, gt=0, le=300, max_digits=5, decimal_places=2
     )
     diet_type: DietType | None = None
+    nutrition_goal: NutritionGoal | None = None
     health_notes: str | None = Field(default=None, max_length=4000)
     intolerances: str | None = Field(default=None, max_length=2000)
 

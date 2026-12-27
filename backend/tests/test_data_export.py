@@ -289,12 +289,14 @@ def test_data_export_is_user_scoped_streams_samples_and_excludes_secrets(
                 birth_date=date(1990, 4, 5),
                 height_cm=Decimal("172.25"),
                 diet_type="vegan",
+                nutrition_goal="build_muscle",
                 health_notes="PRIVATE-owned-health-note",
                 intolerances="PRIVATE-owned-intolerance",
             ),
             UserProfile(
                 user_id=other.id,
                 display_name="PRIVATE-other-profile",
+                nutrition_goal="maintain_weight",
                 health_notes="PRIVATE-other-health-note",
             ),
             UserAchievement(user_id=user.id, achievement_key="first_import"),
@@ -390,7 +392,7 @@ def test_data_export_is_user_scoped_streams_samples_and_excludes_secrets(
         ) + "\n" + "\n".join(health_lines)
 
     assert manifest["format"] == "calograph-data-export"
-    assert manifest["format_version"] == 3
+    assert manifest["format_version"] == 4
     assert manifest["application"] == "CaloGraph"
     assert profile["username"] == "admin"
     assert profile["display_name"] == "Ada Export"
@@ -398,6 +400,7 @@ def test_data_export_is_user_scoped_streams_samples_and_excludes_secrets(
     assert profile["birth_date"] == "1990-04-05"
     assert profile["height_cm"] == "172.25"
     assert profile["diet_type"] == "vegan"
+    assert profile["nutrition_goal"] == "build_muscle"
     assert profile["health_notes"] == "PRIVATE-owned-health-note"
     assert profile["intolerances"] == "PRIVATE-owned-intolerance"
     assert settings_data["tracking_quality"] is not None
@@ -428,6 +431,7 @@ def test_data_export_is_user_scoped_streams_samples_and_excludes_secrets(
     assert "other-sample" not in contents
     assert "9999.123000" not in contents
     assert "PRIVATE-other-profile" not in contents
+    assert "maintain_weight" not in contents
     assert "PRIVATE-other-health-note" not in contents
     for secret in (
         "PASSWORD_HASH_SECRET_MUST_NOT_EXPORT",

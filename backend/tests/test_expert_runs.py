@@ -99,6 +99,8 @@ def test_system_prompt_prioritizes_non_obvious_evidence_supported_patterns() -> 
     assert "explicit numeric question" in runs.SYSTEM_PROMPT
     assert "Missing values remain null, not zero" in runs.SYSTEM_PROMPT
     assert "BASE TARGETS WITHOUT ACTIVITY CREDIT" in runs.SYSTEM_PROMPT
+    assert "Use supplied context.profile.nutrition_goal" in runs.SYSTEM_PROMPT
+    assert "infer a goal from numbers" in runs.SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("provider_kind", ["gemini", "chatgpt_plan"])

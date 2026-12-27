@@ -24,6 +24,7 @@ const personalProfile = {
   birth_date: '1990-04-12',
   height_cm: 172.5,
   diet_type: 'pescetarian',
+  nutrition_goal: 'balanced_nutrition',
   health_notes: 'Prefers evening meals.',
   intolerances: 'Hazelnuts',
 } as const
@@ -71,20 +72,21 @@ describe('AccountPersonalDataView', () => {
     expect(wrapper.find('input[name="birth_date"]').element).toBeTruthy()
     expect(wrapper.find('input[name="height_cm"]').element).toBeTruthy()
     expect(wrapper.find('select[name="diet_type"]').element).toBeTruthy()
+    expect(wrapper.find('select[name="nutrition_goal"]').element).toBeTruthy()
     const introduction = wrapper.get('.account-form-card > p')
     const form = wrapper.get('form.account-form-grid')
     expect(introduction.element.nextElementSibling).toBe(form.element)
     expect(wrapper.find('textarea[name="health_notes"]').element).toBeTruthy()
     expect(wrapper.findAll('form > label.field').map((field) => field.find('span').text())).toEqual([
       'Name', 'Geschlecht', 'Geburtsdatum', 'Größe (cm)', 'Ernährungsweise',
-      'Unverträglichkeiten', 'Gesundheitliche Hinweise',
+      'Ernährungsziel', 'Unverträglichkeiten', 'Gesundheitliche Hinweise',
     ])
     expect(wrapper.get('input[name="display_name"]').attributes('placeholder')).toBe('Wie soll CaloGraph dich ansprechen?')
     expect(wrapper.get('textarea[name="intolerances"]').attributes('placeholder')).toBe('z. B. Laktose, Gluten oder Nüsse')
     expect(wrapper.get('textarea[name="health_notes"]').attributes('placeholder')).toBe(
       'z. B. Medikamente oder gesundheitliche Besonderheiten, die bei Auswertungen berücksichtigt werden sollen',
     )
-    expect(wrapper.findAll('form > label.field small')).toHaveLength(1)
+    expect(wrapper.findAll('form > label.field small')).toHaveLength(2)
     expect(wrapper.find('.date-input-picker-button svg').exists()).toBe(true)
 
 
@@ -100,13 +102,21 @@ describe('AccountPersonalDataView', () => {
     expect(wrapper.findAll<HTMLSelectElement>('select[name="diet_type"] option').map((option) => option.text())).toEqual([
       'Nicht angegeben', 'Standard (mit Fleisch)', 'Pescetarisch', 'Vegetarisch', 'Vegan',
     ])
+    expect(wrapper.findAll<HTMLSelectElement>('select[name="nutrition_goal"] option').map((option) => option.element.value)).toEqual([
+      '', 'lose_weight', 'maintain_weight', 'gain_weight', 'build_muscle', 'balanced_nutrition',
+    ])
+    expect(wrapper.findAll<HTMLSelectElement>('select[name="nutrition_goal"] option').map((option) => option.text())).toEqual([
+      'Nicht angegeben', 'Abnehmen', 'Gewicht halten', 'Zunehmen', 'Muskelaufbau', 'Ausgewogener ernähren',
+    ])
 
+    await wrapper.get('select[name="nutrition_goal"]').setValue('build_muscle')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(apiMock).toHaveBeenLastCalledWith('/settings/personal-profile', {
       method: 'PUT',
-      body: JSON.stringify(personalProfile),
+      body: JSON.stringify({ ...personalProfile, nutrition_goal: 'build_muscle' }),
     })
+    expect(wrapper.get<HTMLSelectElement>('select[name="nutrition_goal"]').element.value).toBe('build_muscle')
     expect(wrapper.text()).toContain('Persönliche Daten gespeichert.')
 
     await wrapper.get('input[name="display_name"]').setValue('   ')
@@ -114,6 +124,7 @@ describe('AccountPersonalDataView', () => {
     await wrapper.get('input[name="birth_date"]').setValue('')
     await wrapper.get('input[name="height_cm"]').setValue('')
     await wrapper.get('select[name="diet_type"]').setValue('')
+    await wrapper.get('select[name="nutrition_goal"]').setValue('')
     await wrapper.get('textarea[name="health_notes"]').setValue('   ')
     await wrapper.get('textarea[name="intolerances"]').setValue('   ')
     await wrapper.get('form').trigger('submit')
@@ -127,10 +138,25 @@ describe('AccountPersonalDataView', () => {
         birth_date: null,
         height_cm: null,
         diet_type: null,
+        nutrition_goal: null,
         health_notes: null,
         intolerances: null,
       }),
     })
+    wrapper.unmount()
+  })
+
+  it('localizes nutrition goals in English', async () => {
+    mockProfileApi()
+    useAuthStore().user = { ...useAuthStore().user!, language: 'en' }
+    setLocale('en')
+    const wrapper = mount(AccountPersonalDataView)
+    await flushPromises()
+
+    expect(wrapper.findAll<HTMLSelectElement>('select[name="nutrition_goal"] option').map((option) => option.text())).toEqual([
+      'Not specified', 'Lose weight', 'Maintain weight', 'Gain weight', 'Build muscle', 'Eat a balanced diet',
+    ])
+    expect(wrapper.findAll('form > label.field small').at(-1)?.text()).toContain('only when you allow profile data')
     wrapper.unmount()
   })
 

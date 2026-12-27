@@ -116,6 +116,7 @@ class ExpertProfileContext(ExpertContract):
     age_years: int | None
     height_cm: Measurement | None = Field(repr=False)
     diet_type: str | None
+    nutrition_goal: str | None = None
 
 
 class ExpertHealthContext(ExpertContract):

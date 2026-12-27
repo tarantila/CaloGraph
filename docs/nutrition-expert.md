@@ -51,6 +51,15 @@ eligible failures and only when that connection has its own current permission
 for the same use. CaloGraph does not automatically retry after an ambiguous
 send or after a tool round has advanced, and not every failure can use fallback.
 
+## Choose an optional nutrition goal
+
+Open **Account → Personal data** at `/konto/persoenliche-daten`. Select your
+primary nutrition goal: lose weight, maintain weight, gain weight, build muscle,
+or eat a more balanced diet. Save it with the other personal fields. You can
+clear the selection at any time; existing accounts start without a goal.
+Nutrition Expert uses a shared goal without asking you to repeat it. Replies
+may offer a relevant follow-up or end naturally; a closing question is optional.
+
 ## Choose Nutrition Expert data
 
 Open **Account → Nutrition Expert** at `/konto/nutrition-expert`.
@@ -58,6 +67,10 @@ The page automatically saves the categories Nutrition Expert may use:
 
 - Nutrition, including meal and food names if that separate switch is enabled.
 - Budgets and goals, weight, activity, profile, and health context.
+
+Your optional nutrition goal is shared only when you allow profile data. The
+Expert can use it to tailor interpretation and next steps; it does not change
+your calorie or nutrient targets.
 
 These switches configure possible use; they do not grant permission to send
 data. When a needed permission is missing or no longer matches, the dialog asks
