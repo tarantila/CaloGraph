@@ -63,10 +63,14 @@ telemetry.
   achievements, tokens and personal integrations.
 - **Portable data:** ZIP export/import and separate CSV archive export are
   available; CSV import is not currently supported.
-- **Experimental Nutrition Expert:** ask questions about your nutrition and run
-  history-wide analyses using an AI provider you configure. See the
-  [Nutrition Expert guide](docs/nutrition-expert.md) for setup, data permissions,
-  and usage details.
+- **Experimental Nutrition Expert:** chat and run whole-history analyses with
+  focused findings and practical next steps. Choose among configured providers;
+  each provider needs your permission for the data and purpose before nutrition
+  or health data is sent. See provisional responses as supported providers
+  generate them; attach supported documents, use browser dictation, and edit
+  suggested follow-ups. An optional personal nutrition goal can inform guidance
+  when profile data is permitted; it does not change numeric targets. See the
+  [Nutrition Expert guide](docs/nutrition-expert.md) for setup and details.
 - **Managed account lifecycle:** the first administrator can be created through
   the browser, then further accounts are invitation-only with password, MFA and
   passkey options.
