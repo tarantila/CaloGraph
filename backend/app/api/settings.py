@@ -624,7 +624,10 @@ def update_personal_profile(
     if stored_profile is None:
         stored_profile = UserProfile(user_id=user.id)
         db.add(stored_profile)
-    for field, value in payload.model_dump().items():
+    values = payload.model_dump()
+    if "nutrition_goal" not in payload.model_fields_set:
+        values.pop("nutrition_goal")
+    for field, value in values.items():
         setattr(stored_profile, field, value)
     db.commit()
     db.refresh(stored_profile)

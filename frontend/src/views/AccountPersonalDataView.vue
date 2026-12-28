@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { PhInfo } from '@phosphor-icons/vue'
 
 import { api, ApiError, localizeApiError } from '../api'
 import DateInput from '../components/DateInput.vue'
@@ -8,12 +9,15 @@ import { i18n } from '../i18n'
 import {
   normalizeDietType,
   normalizeGender,
+  normalizeNutritionGoal,
   PROFILE_DIET_OPTIONS,
   PROFILE_GENDER_OPTIONS,
+  PROFILE_NUTRITION_GOAL_OPTIONS,
   type DietType,
   type Gender,
   type ProfileDietValue,
   type ProfileGenderValue,
+  type ProfileNutritionGoalValue,
 } from '../profile-options'
 import { useAuthStore } from '../stores/auth'
 import { useProfilePreferences } from '../composables/useProfilePreferences'
@@ -26,6 +30,10 @@ import {
 const t = i18n.global.t.bind(i18n.global)
 const auth = useAuthStore()
 const profilePreferences = useProfilePreferences()
+const nutritionGoalHelpOpen = ref(false)
+const nutritionGoalHelpPinned = ref(false)
+const nutritionGoalHelpPointerInside = ref(false)
+let nutritionGoalHelpTimer: number | null = null
 const unitSystem = computed<UnitSystem>(() => (
   weightUnitToUnitSystem(profilePreferences.profile.preferred_weight_unit)
 ))
@@ -36,6 +44,7 @@ interface PersonalProfile {
   birth_date: string | null
   height_cm: number | string | null
   diet_type: DietType | string | null
+  nutrition_goal: string | null
   health_notes: string | null
   intolerances: string | null
 }
@@ -46,6 +55,7 @@ interface PersonalForm {
   birth_date: string
   height_cm: string | number
   diet_type: ProfileDietValue
+  nutrition_goal: ProfileNutritionGoalValue
   health_notes: string
   intolerances: string
 }
@@ -56,6 +66,7 @@ const form = reactive<PersonalForm>({
   birth_date: '',
   height_cm: '',
   diet_type: '',
+  nutrition_goal: '',
   health_notes: '',
   intolerances: '',
 })
@@ -72,6 +83,57 @@ const saving = ref(false)
 const error = ref('')
 const message = ref('')
 let loadGeneration = 0
+
+function clearNutritionGoalHelpTimer(): void {
+  if (nutritionGoalHelpTimer !== null) {
+    window.clearTimeout(nutritionGoalHelpTimer)
+    nutritionGoalHelpTimer = null
+  }
+}
+
+function showNutritionGoalHelpAfterHover(): void {
+  clearNutritionGoalHelpTimer()
+  nutritionGoalHelpTimer = window.setTimeout(() => {
+    nutritionGoalHelpOpen.value = true
+    nutritionGoalHelpTimer = null
+  }, 250)
+}
+
+function closeNutritionGoalHelp(): void {
+  clearNutritionGoalHelpTimer()
+  nutritionGoalHelpOpen.value = false
+  nutritionGoalHelpPinned.value = false
+}
+
+function toggleNutritionGoalHelp(): void {
+  clearNutritionGoalHelpTimer()
+  nutritionGoalHelpPinned.value = !nutritionGoalHelpPinned.value
+  nutritionGoalHelpOpen.value = nutritionGoalHelpPinned.value
+}
+
+function handleNutritionGoalHelpFocusOut(event: FocusEvent): void {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return
+  if (!nutritionGoalHelpPointerInside.value && !nutritionGoalHelpPinned.value) nutritionGoalHelpOpen.value = false
+}
+
+function handleNutritionGoalHelpPointerLeave(event: PointerEvent): void {
+  clearNutritionGoalHelpTimer()
+  nutritionGoalHelpPointerInside.value = false
+  if (!nutritionGoalHelpPinned.value && !(event.currentTarget as HTMLElement).contains(document.activeElement)) {
+    nutritionGoalHelpOpen.value = false
+  }
+}
+
+function handleNutritionGoalHelpPointerDown(event: PointerEvent): void {
+  const target = event.target
+  if (target instanceof Node && !document.getElementById('nutrition-goal-help-region')?.contains(target)) {
+    closeNutritionGoalHelp()
+  }
+}
+
+function handleNutritionGoalHelpKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && nutritionGoalHelpOpen.value) closeNutritionGoalHelp()
+}
 
 function accountToday(): string {
   return isoDateInTimeZone(auth.user?.timezone ?? 'UTC')
@@ -138,6 +200,7 @@ function hydrate(value: PersonalProfile): void {
   form.birth_date = value.birth_date ?? ''
   form.height_cm = value.height_cm == null ? '' : String(value.height_cm)
   form.diet_type = normalizeDietType(value.diet_type)
+  form.nutrition_goal = normalizeNutritionGoal(value.nutrition_goal)
   form.health_notes = value.health_notes ?? ''
   form.intolerances = value.intolerances ?? ''
   if (unitSystem.value === 'imperial') syncImperialHeight()
@@ -194,6 +257,7 @@ function payload(): PersonalProfile {
     birth_date: form.birth_date || null,
     height_cm: heightForPayload(),
     diet_type: normalizeDietType(form.diet_type) || null,
+    nutrition_goal: normalizeNutritionGoal(form.nutrition_goal) || null,
     health_notes: form.health_notes.trim() || null,
     intolerances: form.intolerances.trim() || null,
   }
@@ -226,11 +290,16 @@ async function save(): Promise<void> {
   }
 }
 onMounted(() => {
+  document.addEventListener('pointerdown', handleNutritionGoalHelpPointerDown)
+  document.addEventListener('keydown', handleNutritionGoalHelpKeyDown)
   refreshBirthdayMax()
   birthdayDayTimer = window.setInterval(refreshBirthdayMax, 60_000)
   void load()
 })
 onBeforeUnmount(() => {
+  clearNutritionGoalHelpTimer()
+  document.removeEventListener('pointerdown', handleNutritionGoalHelpPointerDown)
+  document.removeEventListener('keydown', handleNutritionGoalHelpKeyDown)
   ++loadGeneration
   profilePreferences.invalidate()
   if (birthdayDayTimer !== null) window.clearInterval(birthdayDayTimer)
@@ -352,6 +421,44 @@ onBeforeUnmount(() => {
           </select>
         </label>
 
+        <div class="field nutrition-goal-field">
+          <div
+            id="nutrition-goal-help-region"
+            class="nutrition-goal-label-row"
+            @pointerenter="nutritionGoalHelpPointerInside = true"
+            @pointerleave="handleNutritionGoalHelpPointerLeave"
+          >
+            <label for="nutrition-goal-select">{{ t('accountPersonal.nutritionGoal') }}</label>
+            <button
+              id="nutrition-goal-help-control"
+              class="nutrition-goal-help-trigger"
+              type="button"
+              :aria-label="t('accountPersonal.nutritionGoalHelpLabel')"
+              aria-describedby="nutrition-goal-help-tooltip"
+              :aria-expanded="nutritionGoalHelpOpen"
+              data-testid="nutrition-goal-help-trigger"
+              @mouseenter="showNutritionGoalHelpAfterHover"
+              @focus="nutritionGoalHelpOpen = true"
+              @blur="handleNutritionGoalHelpFocusOut"
+              @click="toggleNutritionGoalHelp"
+            >
+              <PhInfo :size="13" aria-hidden="true" />
+            </button>
+            <div
+              v-show="nutritionGoalHelpOpen"
+              id="nutrition-goal-help-tooltip"
+              class="nutrition-goal-help-tooltip"
+              role="tooltip"
+              data-testid="nutrition-goal-help-tooltip"
+            >{{ t('accountPersonal.nutritionGoalHelp') }}</div>
+          </div>
+          <select id="nutrition-goal-select" v-model="form.nutrition_goal" name="nutrition_goal" :disabled="saving">
+            <option v-for="option in PROFILE_NUTRITION_GOAL_OPTIONS" :key="option.value" :value="option.value">
+              {{ t(option.label) }}
+            </option>
+          </select>
+        </div>
+
         <label class="field full">
           <span>{{ t('accountPersonal.intolerances') }}</span>
           <textarea
@@ -385,3 +492,61 @@ onBeforeUnmount(() => {
     </section>
   </template>
 </template>
+
+<style scoped>
+.nutrition-goal-label-row {
+  position: relative;
+  display: block;
+  width: max-content;
+}
+
+.nutrition-goal-label-row > label {
+  color: inherit;
+  font: inherit;
+}
+
+.nutrition-goal-help-trigger {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.nutrition-goal-help-trigger:hover,
+.nutrition-goal-help-trigger:focus-visible {
+  color: var(--ink);
+}
+
+.nutrition-goal-help-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.nutrition-goal-help-tooltip {
+  position: absolute;
+  z-index: 20;
+  top: calc(50% + 0.75rem);
+  left: 0;
+  width: min(22rem, calc(100vw - 3rem));
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: 0 0.5rem 1.25rem rgb(0 0 0 / 18%);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.45;
+}
+</style>

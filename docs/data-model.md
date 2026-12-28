@@ -108,9 +108,9 @@
   represented as rows. The `users.active_card_ids` JSON list is the source of
   truth for membership and order.
 - `user_profiles`: optional one-to-one personal information for a user:
-  display name, gender, birth date, height, diet, voluntary health notes, and
-  intolerances. All content fields are nullable; the user foreign key is the
-  primary key.
+  display name, gender, birth date, height, diet, optional nutrition goal,
+  voluntary health notes, and intolerances. All content fields are nullable;
+  the user foreign key is the primary key.
 - `user_sessions`: hashed session and CSRF keys, expiration, and revocation.
 - `user_totp_credentials`: encrypted TOTP seed, activation time, and the last
   accepted time step used to reject replay.

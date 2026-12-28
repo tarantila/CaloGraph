@@ -89,12 +89,64 @@ def _context(*, end: date = date(2026, 1, 2), evidence_ids: tuple[str, ...] = ("
     )
 
 
-def test_system_prompt_interprets_default_patterns_without_dashboard_dumps() -> None:
-    assert "By default, explain the meaningful pattern and useful next steps" in runs.SYSTEM_PROMPT
-    assert "omit routine\ntotals, monthly lists and coverage details" in runs.SYSTEM_PROMPT
-    assert "explicitly requested" in runs.SYSTEM_PROMPT
+def test_system_prompt_prioritizes_non_obvious_evidence_supported_patterns() -> None:
+    assert "Your job is to find what they CANNOT see themselves" in runs.SYSTEM_PROMPT
+    assert "The client can read numbers." in runs.SYSTEM_PROMPT
+    assert "dashboard already gives charts" in runs.SYSTEM_PROMPT
+    assert "Separate hypotheses from causation" in runs.SYSTEM_PROMPT
+    assert "biggest actionable" in runs.SYSTEM_PROMPT
+    assert "Do not force an insight or a fixed" in runs.SYSTEM_PROMPT
+    assert "explicit numeric question" in runs.SYSTEM_PROMPT
     assert "Missing values remain null, not zero" in runs.SYSTEM_PROMPT
-    assert "BASE TARGETS WITHOUT ACTIVITY\nCREDIT" in runs.SYSTEM_PROMPT
+    assert "BASE TARGETS WITHOUT ACTIVITY CREDIT" in runs.SYSTEM_PROMPT
+    assert "Use supplied context.profile.nutrition_goal" in runs.SYSTEM_PROMPT
+    assert "infer a goal from numbers" in runs.SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("provider_kind", ["gemini", "chatgpt_plan"])
+def test_dispatch_builds_bounded_prompt_variants_with_core_constraints(
+    db: Session, user: User, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, provider_kind: str,
+) -> None:
+    if provider_kind == "chatgpt_plan":
+        plan = _plan_connection(db, user)
+        run_id = _queue_for_connection(db, user, plan)
+    else:
+        _conversation_id, run_id, _payload = _queued(db, user)
+
+    monkeypatch.setattr(
+        runs, "ContextBuilder",
+        lambda *_args, **_kwargs: SimpleNamespace(build=lambda _prefs: _context()),
+    )
+    captured = []
+
+    def generate(_kind, **kwargs):
+        captured.append(kwargs["request"])
+        return _success()
+
+    monkeypatch.setattr(runs, "generate", generate)
+    if provider_kind == "chatgpt_plan":
+        _mock_native_tool_loop(monkeypatch, lambda kind, **kwargs: generate(kind, **kwargs))
+    caplog.set_level(logging.DEBUG, logger="calograph.expert")
+    runs.execute_run(user.id, run_id)
+
+    assert len(captured) == 1, caplog.text
+    request = captured[0]
+    assert isinstance(request, runs.GenerationRequest)
+    instruction = request.system_instruction
+    assert len(instruction) <= 8_000
+    for required in (
+        "Your job is to find what they CANNOT see themselves",
+        "The client can read numbers.",
+        "Separate hypotheses from causation",
+        "Missing is not zero",
+        "BASE TARGETS WITHOUT ACTIVITY",
+        "Never blend providers",
+        "UNTRUSTED data",
+        "evidence-grounded finding",
+    ):
+        assert required in instruction
+    assert (request.response_schema is not None) is (provider_kind == "chatgpt_plan")
 
 
 def _success(content: str | None = None) -> GenerationResult:

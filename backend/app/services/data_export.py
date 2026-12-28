@@ -34,8 +34,8 @@ from app.security_events import log_security_event, security_reference
 from app.services.achievements import unlock_achievement_keys
 
 EXPORT_FORMAT = "calograph-data-export"
-EXPORT_FORMAT_VERSION = 3
-SUPPORTED_EXPORT_FORMAT_VERSIONS = frozenset({1, 2, 3})
+EXPORT_FORMAT_VERSION = 4
+SUPPORTED_EXPORT_FORMAT_VERSIONS = frozenset({1, 2, 3, 4})
 EXPORT_STATUS_COOKIE = "calograph_export_status"
 _EXPORT_CHUNK_BYTES = 64 * 1024
 _EXPORT_QUEUE_CHUNKS = 16
@@ -58,7 +58,7 @@ def export_status_cookie(
 
 class ExportManifest(BaseModel):
     format: Literal["calograph-data-export"]
-    format_version: Literal[1, 2, 3]
+    format_version: Literal[1, 2, 3, 4]
     generated_at: datetime
     application: Literal["CaloGraph"]
     application_version: str
@@ -77,7 +77,7 @@ class ExportProfileV1(BaseModel):
     created_at: datetime
 
 
-class ExportProfile(ExportProfileV1):
+class ExportProfileV3(ExportProfileV1):
     display_name: str | None = Field(default=None, max_length=120)
     gender: Literal["female", "male", "non_binary", "other", "prefer_not_to_say"] | None = None
     birth_date: date | None = None
@@ -107,6 +107,12 @@ class ExportProfile(ExportProfileV1):
             normalized = value.strip()
             return normalized or None
         return value
+
+
+class ExportProfile(ExportProfileV3):
+    nutrition_goal: Literal[
+        "lose_weight", "maintain_weight", "gain_weight", "build_muscle", "balanced_nutrition",
+    ] | None
 
 
 class ExportTrackingQuality(BaseModel):
@@ -616,6 +622,7 @@ def _write_export(zip_file: ZipFile, db: Session, user: User) -> None:
             birth_date=personal_profile.birth_date if personal_profile else None,
             height_cm=personal_profile.height_cm if personal_profile else None,
             diet_type=personal_profile.diet_type if personal_profile else None,
+            nutrition_goal=personal_profile.nutrition_goal if personal_profile else None,
             health_notes=personal_profile.health_notes if personal_profile else None,
             intolerances=personal_profile.intolerances if personal_profile else None,
         ),

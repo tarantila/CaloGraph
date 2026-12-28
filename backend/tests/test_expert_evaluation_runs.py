@@ -32,7 +32,7 @@ from app.expert.preferences import ExpertPreferencesService
 from app.expert.preferences_contracts import ExpertPreferencesPut
 from app.expert.runs import ExpertRunService
 from app.importers.apple_xml import AppleFoodCorrelation, AppleFoodNutrient
-from app.models import HealthSample, ImportBatch, User
+from app.models import HealthSample, ImportBatch, User, UserProfile
 from app.nutrition.enums import CoverageState
 from app.nutrition.models import NutritionFieldObservation, NutritionSourceObservation
 from app.services.analysis_demo import demo_source_instance_id, seed_analysis_demo
@@ -444,9 +444,11 @@ def test_weekend_intake_comparison_and_decreasing_weight_use_persisted_tool_evid
     # model prose, causality, hallucination detection, or semantic plateau rejection.
 
 
-@pytest.mark.parametrize("scenario", ["target-change", "profile-context"])
+@pytest.mark.parametrize(("scenario", "nutrition_goal"), [
+    ("target-change", None), ("profile-context", None), ("profile-context", "build_muscle"),
+], ids=["target-change", "profile-without-goal", "profile-with-goal"])
 def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
-    db: Session, monkeypatch: pytest.MonkeyPatch, scenario: str,
+    db: Session, monkeypatch: pytest.MonkeyPatch, scenario: str, nutrition_goal: str | None,
 ) -> None:
     # Share the same assertions used at the public-provider JSON boundary.
     from tests.test_expert_native_evaluations import (
@@ -459,6 +461,11 @@ def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
     owner, other = (
         persist_target_change(db) if scenario == "target-change" else persist_profile_context(db)
     )
+    if scenario == "profile-context":
+        profile = db.get(UserProfile, owner.id)
+        assert profile is not None
+        profile.nutrition_goal = nutrition_goal
+        db.commit()
     facts_before = quality_facts(db, owner, other)
     domains = ("nutrition", "targets") if scenario == "target-change" else ("targets", "profile", "health_context")
     ExpertPreferencesService(db, owner=owner).put(ExpertPreferencesPut(
@@ -484,7 +491,7 @@ def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
         context = _context_payload(turn_request.request)
         if scenario == "profile-context":
             assert len(sent) == 1 and not turn_request.exchanges
-            citations[:] = _assert_profile_context(context, domains)
+            citations[:] = _assert_profile_context(context, domains, nutrition_goal=nutrition_goal)
         else:
             index = len(turn_request.exchanges)
             if index < len(calls):
@@ -540,7 +547,8 @@ def test_plan_quality_scenarios_preserve_owned_facts_and_evidence(
         }
         assert set(citations).issubset(persisted)
     else:
-        assert _assert_profile_context(stored.context, domains) == citations
+        assert _assert_profile_context(stored.context, domains, nutrition_goal=nutrition_goal) == citations
+        assert db.get(UserProfile, owner.id, populate_existing=True).nutrition_goal == nutrition_goal
     with SessionLocal() as reload_db:
         reloaded_owner = reload_db.get(User, owner.id)
         assert reloaded_owner is not None

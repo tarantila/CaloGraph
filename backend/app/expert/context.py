@@ -203,6 +203,7 @@ class ContextBuilder:
                     age_years=age,
                     height_cm=profile_row.get("height_cm"),
                     diet_type=profile_row.get("diet_type"),
+                    nutrition_goal=profile_row.get("nutrition_goal"),
                 )
             if profile_row is not None and "health_context" in enabled:
                 health_context = ExpertHealthContext(
@@ -502,8 +503,11 @@ class ContextBuilder:
         cols: list[Any] = []
         names: list[str] = []
         if include_profile:
-            cols.extend((UserProfile.gender, UserProfile.birth_date, UserProfile.height_cm, UserProfile.diet_type))
-            names.extend(("gender", "birth_date", "height_cm", "diet_type"))
+            cols.extend((
+                UserProfile.gender, UserProfile.birth_date, UserProfile.height_cm,
+                UserProfile.diet_type, UserProfile.nutrition_goal,
+            ))
+            names.extend(("gender", "birth_date", "height_cm", "diet_type", "nutrition_goal"))
         if include_health_context:
             cols.extend((UserProfile.health_notes, UserProfile.intolerances))
             names.extend(("health_notes", "intolerances"))

@@ -777,6 +777,11 @@ class UserProfile(Base):
             "'prefer_not_to_say')",
             name="ck_user_profiles_diet_type",
         ),
+        CheckConstraint(
+            "nutrition_goal IS NULL OR nutrition_goal IN "
+            "('lose_weight', 'maintain_weight', 'gain_weight', 'build_muscle', 'balanced_nutrition')",
+            name="ck_user_profiles_nutrition_goal",
+        ),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -787,6 +792,7 @@ class UserProfile(Base):
     birth_date: Mapped[date | None] = mapped_column(Date)
     height_cm: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     diet_type: Mapped[str | None] = mapped_column(String(32))
+    nutrition_goal: Mapped[str | None] = mapped_column(String(32))
     health_notes: Mapped[str | None] = mapped_column(String(4000))
     intolerances: Mapped[str | None] = mapped_column(String(2000))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

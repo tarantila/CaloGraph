@@ -51,6 +51,15 @@ eligible failures and only when that connection has its own current permission
 for the same use. CaloGraph does not automatically retry after an ambiguous
 send or after a tool round has advanced, and not every failure can use fallback.
 
+## Choose an optional nutrition goal
+
+Open **Account → Personal data** at `/konto/persoenliche-daten`. Select your
+primary nutrition goal: lose weight, maintain weight, gain weight, build muscle,
+or eat a more balanced diet. Save it with the other personal fields. You can
+clear the selection at any time; existing accounts start without a goal.
+Nutrition Expert uses a shared goal without asking you to repeat it. Replies
+may offer a relevant follow-up or end naturally; a closing question is optional.
+
 ## Choose Nutrition Expert data
 
 Open **Account → Nutrition Expert** at `/konto/nutrition-expert`.
@@ -58,6 +67,10 @@ The page automatically saves the categories Nutrition Expert may use:
 
 - Nutrition, including meal and food names if that separate switch is enabled.
 - Budgets and goals, weight, activity, profile, and health context.
+
+Your optional nutrition goal is shared only when you allow profile data. The
+Expert can use it to tailor interpretation and next steps; it does not change
+your calorie or nutrient targets.
 
 These switches configure possible use; they do not grant permission to send
 data. When a needed permission is missing or no longer matches, the dialog asks
@@ -132,9 +145,13 @@ eaten, and the Expert should not invent missing facts. Ask it to identify gaps
 when they affect an answer.
 
 Answers are written as concise conversation, with a few useful findings rather
-than a domain-by-domain report. Important qualifications appear beside the
-claim they qualify. You can ask which source, dates, or coverage support an
-answer; the Expert will explain from the supplied records in plain language.
+than a domain-by-domain report. The Expert looks for relevant patterns and what
+they may mean for your stated goal instead of repeating dashboard values, then
+suggests practical next steps when the evidence supports them. It distinguishes
+possible explanations from causation and answers direct numeric questions
+precisely. Important qualifications appear beside the claim they qualify. You
+can ask which source, dates, or coverage support an answer; the Expert will
+explain from the supplied records in plain language.
 Tables and lists in an answer are formatted for reading on narrow screens.
 
 Answers are observations based on the available records, not diagnoses or

@@ -38,6 +38,7 @@ from app.services.data_export import (
     ExportManifest,
     ExportProfile,
     ExportProfileV1,
+    ExportProfileV3,
     ExportSettings,
     ExportTarget,
     ExportTargetV1V2,
@@ -202,9 +203,13 @@ def _validated_records(
         profile_payload = _read_json(archive, "profile.json")
         if manifest.format_version == 1:
             profile_v1 = ExportProfileV1.model_validate(profile_payload)
-            profile = ExportProfile(**profile_v1.model_dump(), display_name=None)
-        else:
+            profile_v3 = ExportProfileV3(**profile_v1.model_dump(), display_name=None)
+            profile = ExportProfile(**profile_v3.model_dump(), nutrition_goal=None)
+        elif manifest.format_version == 4:
             profile = ExportProfile.model_validate(profile_payload)
+        else:
+            profile_v3 = ExportProfileV3.model_validate(profile_payload)
+            profile = ExportProfile(**profile_v3.model_dump(), nutrition_goal=None)
         manifest.generated_at = _utc_datetime(manifest.generated_at)
         profile.created_at = _utc_datetime(profile.created_at)
         if (
@@ -237,7 +242,7 @@ def _validated_records(
             raise PortableImportError("Die Sicherung enthält zu viele Datensätze")
         targets: list[ExportTarget] = []
         for value in targets_raw:
-            if manifest.format_version == 3:
+            if manifest.format_version in {3, 4}:
                 target_payload = ExportTargetV3.model_validate(value).model_dump()
             else:
                 target_payload = ExportTargetV1V2.model_validate(value).model_dump()
@@ -539,13 +544,14 @@ def apply_portable_import(file: BinaryIO, user: User, db: Session) -> dict[str, 
             else:
                 for quality_key, quality_value in quality_values.items():
                     setattr(current_quality, quality_key, quality_value)
-        if manifest.format_version in {2, 3}:
+        if manifest.format_version in {2, 3, 4}:
             personal_values = {
                 "display_name": profile.display_name,
                 "gender": profile.gender,
                 "birth_date": profile.birth_date,
                 "height_cm": profile.height_cm,
                 "diet_type": profile.diet_type,
+                "nutrition_goal": profile.nutrition_goal,
                 "health_notes": profile.health_notes,
                 "intolerances": profile.intolerances,
             }
