@@ -7,12 +7,21 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [0.8.0]
 
+### Highlights
+
+- Adds Nutrition Expert conversations and whole-history analyses across
+  configured providers, with focused findings and practical next steps.
+- Adds an optional personal nutrition goal that can inform Nutrition Expert
+  guidance when profile data is permitted; it does not change numeric targets.
+
 ### Added
 
-- Add Nutrition Expert conversations and analyses with per-provider data
-  permissions, configurable fallback order, document attachments, and dictation.
-- Stream responses in the conversation as providers generate them. The
-  experimental ChatGPT subscription connection uses a browser device-code flow.
+- Add Nutrition Expert conversations and analyses with opt-in, provider- and
+  purpose-specific data permissions, configurable fallback order, document
+  attachments, and browser dictation.
+- Stream provisional responses where supported as providers generate them;
+  users can edit suggested follow-ups before sending. The experimental ChatGPT
+  subscription connection uses a browser device-code flow.
 
 ### Fixed
 
@@ -53,6 +62,21 @@ follows [Semantic Versioning](https://semver.org/).
   an explicit opt-in wrapper generating a private temporary JSON override.
   Source validation fails closed, mounts are read-only and never auto-created,
   and restore preserves the running agent's exact mode and source paths.
+
+### Upgrade notes
+
+- Apply the normal Alembic upgrade path through revision `20261223_0071`.
+  Migration `0071` adds an optional, nullable personal nutrition goal; existing
+  accounts remain unset. The goal is shared with Nutrition Expert only when
+  profile data is permitted and does not update calorie or nutrient targets.
+- New portable exports use format 4, which includes the optional profile goal.
+  This release imports formats 1–4; installations that do not support format 4
+  cannot import exports created by this release. Imports of format 2 or 3 set
+  the goal to `null`; format 1 preserves any existing personal profile fields.
+- Existing disabled provider connections remain disabled after an upgrade.
+  A newly configured connection is enabled in the fallback order when its
+  first successful setup is completed; subsequent edits preserve explicit
+  routing choices.
 
 
 ## [0.7.0] - 2026-11-07
