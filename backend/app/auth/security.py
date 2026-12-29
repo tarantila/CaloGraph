@@ -208,6 +208,8 @@ def revoke_other_user_sessions(
 def purge_expired_sessions(
     db: Session,
     now: datetime | None = None,
+    *,
+    commit: bool = True,
 ) -> int:
     current_time = now or datetime.now(UTC)
     idle_cutoff = current_time - timedelta(hours=settings.session_idle_timeout_hours)
@@ -225,5 +227,6 @@ def purge_expired_sessions(
             )
         )
     )
-    db.commit()
+    if commit:
+        db.commit()
     return int(getattr(result, "rowcount", 0) or 0)

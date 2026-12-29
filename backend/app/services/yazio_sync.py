@@ -779,11 +779,13 @@ def run_scheduled_yazio_sync(
     connection_id: UUID,
     *,
     now: datetime | None = None,
+    should_continue: Callable[[], bool] | None = None,
 ) -> ImportSummary | None:
     if not settings.yazio_enabled or not settings.yazio_scheduler_enabled:
         return None
     return _run_yazio_connection_sync(
         connection_id, now=now, raise_errors=False, mode="scheduled",
+        should_continue=should_continue,
     )
 
 
@@ -838,6 +840,7 @@ def _run_yazio_connection_sync(
     end_day: date | None = None,
     raise_errors: bool,
     mode: Literal["manual", "scheduled"],
+    should_continue: Callable[[], bool] | None = None,
 ) -> ImportSummary | None:
     attempted_at = _utc_datetime(now or datetime.now(UTC))
     with SessionLocal() as db:
@@ -851,6 +854,8 @@ def _run_yazio_connection_sync(
             SessionLocal() as db,
             _active_yazio_user_operation(db, user_id),
         ):
+            if should_continue is not None and not should_continue():
+                return None
             return _run_yazio_connection_sync_locked(
                 connection_id,
                 attempted_at=attempted_at,
@@ -1101,17 +1106,24 @@ def run_due_yazio_syncs(
     now: datetime | None = None,
     after_connection: Callable[[], None] | None = None,
     between_connections: Callable[[], None] | None = None,
+    should_continue: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
     if not settings.yazio_enabled or not settings.yazio_scheduler_enabled:
         return 0, 0
     connection_ids = due_yazio_connection_ids(now)
-    succeeded = 0
+    attempted = succeeded = 0
     pace = between_connections or _sleep_between_yazio_connections
     for index, connection_id in enumerate(connection_ids):
+        if should_continue is not None and not should_continue():
+            break
         if index:
             pace()
+        if should_continue is not None and not should_continue():
+            break
+        attempted += 1
         try:
-            if run_scheduled_yazio_sync(connection_id, now=now) is not None:
+            options = {"should_continue": should_continue} if should_continue is not None else {}
+            if run_scheduled_yazio_sync(connection_id, now=now, **options) is not None:
                 succeeded += 1
         except Exception as exc:
             logger.warning(
@@ -1121,7 +1133,7 @@ def run_due_yazio_syncs(
         finally:
             if after_connection is not None:
                 after_connection()
-    return len(connection_ids), succeeded
+    return attempted, succeeded
 
 
 def _record_failure(

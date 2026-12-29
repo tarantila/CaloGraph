@@ -81,7 +81,7 @@ def test_all_postgres_regression_modules_are_selected_by_ci_and_compose() -> Non
         "\n  e2e-postgres:\n", maxsplit=1
     )[0]
     assert f"run: uv run pytest {discovery}" in ci_job
-    assert f"alembic upgrade head && pytest {discovery}" in compose_service
+    assert f"alembic upgrade head && alembic check && pytest {discovery}" in compose_service
 
 
 def test_opted_in_postgres_tests_use_discoverable_module_names() -> None:

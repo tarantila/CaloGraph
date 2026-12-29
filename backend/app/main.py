@@ -26,13 +26,13 @@ from app.security_events import (
 )
 from app.services.app_logs import record_app_log
 from app.services.data_export import export_status_cookie
+from app.services.provider_scheduler import ProviderSchedulerSupervisor
 from app.services.rate_limit import (
     RateLimitExceeded,
     normalize_audit_client_ip,
     normalize_client_ip,
 )
 from app.services.user_operation_lock import InactiveUserOperation, UserOperationBusy
-from app.services.withings_scheduler_supervisor import WithingsSchedulerSupervisor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("calograph")
@@ -44,7 +44,7 @@ validate_password_blocklist()
 
 @asynccontextmanager
 async def app_lifespan(_: FastAPI) -> AsyncIterator[None]:
-    scheduler = WithingsSchedulerSupervisor()
+    scheduler = ProviderSchedulerSupervisor()
     scheduler.start()
     try:
         yield

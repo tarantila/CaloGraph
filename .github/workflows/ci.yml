@@ -304,7 +304,7 @@ jobs:
           backend/tests/test_compose_layout.py backend/tests/test_backup_compose.py
       - run: cp .env.example .env
       - run: ./scripts/init-secrets.sh
-      - name: Verify container update recipient resolution
+      - name: Verify update preflight, scheduler migration, and recipient resolution
         run: ./scripts/test-update-containers.sh
       - name: Verify single backup-agent base and secrets override
         run: ./scripts/test-backup-agent.sh

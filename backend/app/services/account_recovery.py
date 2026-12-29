@@ -116,6 +116,7 @@ def purge_account_recovery_tokens(
     retention_hours: int = ACCOUNT_RECOVERY_RETENTION_HOURS,
     *,
     now: datetime | None = None,
+    commit: bool = True,
 ) -> int:
     cutoff = (now or datetime.now(UTC)) - timedelta(hours=retention_hours)
     result = db.execute(
@@ -127,5 +128,6 @@ def purge_account_recovery_tokens(
             )
         )
     )
-    db.commit()
+    if commit:
+        db.commit()
     return int(getattr(result, "rowcount", 0) or 0)

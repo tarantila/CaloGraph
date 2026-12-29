@@ -5,8 +5,9 @@
 `frontend` contains the statically built Vue 3 application and Nginx. Nginx
 serves the SPA and proxies `/api/` internally to `backend`. `backend` is a
 FastAPI monolith with modular HTTP, authentication, import, service, and
-analytics layers. `yazio-scheduler` uses the same backend image and starts due
-YAZIO imports without exposing another HTTP port. `postgres` is the only
+analytics layers. Its FastAPI lifespan owns a PostgreSQL-elected scheduler
+with independent YAZIO, Withings, and security-maintenance threads. No additional
+scheduler service or port is required. `postgres` is the only
 persistent runtime dependency and is not bound to the host.
 
 ## Data flow
@@ -25,8 +26,8 @@ Adapters produce canonical samples. Only services write data, and analytics
 reads only the internal model. Every import batch, sample, and YAZIO connection
 has a `user_id`; database queries are always restricted to the authenticated
 user. Google Health and Withings connections are likewise owned by the authenticated
-user. Their manual sync services read only that user's provider grant; the
-YAZIO scheduler does not schedule them. See [Google Health setup](google-health-setup.md)
+user. Their manual sync services read only that user's provider grant. Withings
+also has an independent automatic scheduler lane; Google Health remains manual. See [Google Health setup](google-health-setup.md)
 and [Withings setup](withings-setup.md). A future native iOS app will use the
 existing `calograph_sync_v1` format.
 
@@ -59,7 +60,7 @@ with variable names but never secret values. Development keeps localhost HTTP
 available.
 
 Compose separates browser-facing proxy traffic, internal data traffic, and
-scheduler egress. PostgreSQL is attached only to the externally isolated data
+selective YAZIO proxy egress when configured. PostgreSQL is attached only to the externally isolated data
 network; the frontend never shares a network with it. Application containers
 drop all Linux capabilities, while PostgreSQL receives only the small set its
 official entrypoint needs to initialize ownership and switch users. Optional
@@ -72,12 +73,13 @@ PostgreSQL upserts. Login protection has independent buckets for all attempts
 from an IP address (IPv6 is grouped by `/64`) and failed attempts for a
 pseudonymized account identifier. Expired buckets are removed by the scheduler.
 Redis and a general-purpose background queue are deliberately omitted. The
-single YAZIO scheduler checks for due connections at a configurable interval.
-Withings scheduling runs in the backend lifespan when both
-`WITHINGS_ENABLED` and `WITHINGS_SCHEDULER_ENABLED` are true. A dedicated
-PostgreSQL advisory lock elects one backend worker across instances. Losing
-leadership stops new work; an in-progress account sync finishes under the
-existing account operation lock. The YAZIO scheduler never runs Withings.
+single elected backend scheduler checks for due YAZIO connections at a configurable
+interval. An independent Withings thread runs when `WITHINGS_ENABLED` and
+`WITHINGS_SCHEDULER_ENABLED` are true; each provider retains its own polling and
+account operation locks. A third thread handles security cleanup even with both
+providers disabled. A dedicated PostgreSQL session lock is checked against its
+original PID and actual ownership. Loss cancels new scheduling; shutdown drains
+started account work before releasing leadership.
 Each due Withings account uses its own timezone for the rolling local-day
 window. Failures are isolated per account and the next attempt observes the
 configured interval.
@@ -87,11 +89,11 @@ host-only secure cookie; development retains a separate non-prefixed localhost
 cookie so HTTP development remains usable.
 Credentials are encrypted per user with Fernet. The host stores the key as an
 operator-controlled file outside the image; Compose mounts it only into the
-backend and scheduler. Database, session, and rate-limit secrets use the same
-file-based mechanism with narrower service grants. The scheduler receives the
-rate-limit secret because its provider failures must address the same
-deployment-wide circuit-breaker buckets as HTTP workers; it never receives the
-session secret. `.env` contains paths, not secret values. The files must be
+backend. Database, session, and rate-limit secrets use the same
+file-based mechanism with service-scoped grants. Backend workers and manual CLI
+operations use the same rate-limit key for deployment-wide circuit-breaker buckets.
+The backend lifecycle owns provider work; there is no separate scheduler secret
+grant. `.env` contains paths, not secret values. The files must be
 included in the encrypted backup and permissions strategy together with the
 database. YAZIO network work runs in a short-lived isolated child process with
 explicit request timeouts and a parent-enforced absolute deadline.

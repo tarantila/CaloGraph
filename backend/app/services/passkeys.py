@@ -292,12 +292,15 @@ def delete_passkey(db: Session, user_id: UUID, passkey_id: UUID) -> bool:
 def purge_expired_webauthn_challenges(
     db: Session,
     now: datetime | None = None,
+    *,
+    commit: bool = True,
 ) -> int:
     current_time = now or datetime.now(UTC)
     result = db.execute(
         delete(WebAuthnChallenge).where(WebAuthnChallenge.expires_at <= current_time)
     )
-    db.commit()
+    if commit:
+        db.commit()
     return int(getattr(result, "rowcount", 0) or 0)
 
 

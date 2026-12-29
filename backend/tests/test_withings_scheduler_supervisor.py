@@ -7,10 +7,11 @@ from unittest.mock import Mock
 import pytest
 
 from app.config import settings
-from app.services.withings_scheduler_supervisor import WithingsSchedulerSupervisor
+from app.services.provider_scheduler import ProviderSchedulerSupervisor
 
 
 def test_workers_share_leadership_and_reacquire_after_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "yazio_enabled", False)
     monkeypatch.setattr(settings, "withings_enabled", True)
     monkeypatch.setattr(settings, "withings_scheduler_enabled", True)
     monkeypatch.setattr(settings, "withings_scheduler_poll_seconds", 60)
@@ -50,9 +51,9 @@ def test_workers_share_leadership_and_reacquire_after_loss(monkeypatch: pytest.M
         return 0, 0
 
     engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"), dispose=Mock())
-    supervisors = [WithingsSchedulerSupervisor(
+    supervisors = [ProviderSchedulerSupervisor(
         database_url="postgresql://localhost/synthetic_test", engine_factory=lambda: engine,
-        leadership_factory=acquire, runner=runner, retry_seconds=0.01, check_seconds=0.01,
+        leadership_factory=acquire, withings_runner=runner, maintenance_runner=lambda: {}, leader_retry_seconds=0.01, leadership_check_seconds=0.01,
     ) for _ in range(2)]
     try:
         for supervisor in supervisors:
@@ -69,15 +70,15 @@ def test_workers_share_leadership_and_reacquire_after_loss(monkeypatch: pytest.M
 
 
 def test_disabled_and_shutdown_do_not_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "yazio_enabled", False)
     monkeypatch.setattr(settings, "withings_enabled", False)
     engine_factory = Mock()
     runner = Mock()
-    supervisor = WithingsSchedulerSupervisor(
+    supervisor = ProviderSchedulerSupervisor(
         database_url="postgresql://localhost/synthetic_test", engine_factory=engine_factory,
-        runner=runner,
+        withings_runner=runner, maintenance_runner=lambda: {},
     )
     supervisor.start()
     supervisor.stop()
     assert supervisor.join(1)
-    engine_factory.assert_not_called()
     runner.assert_not_called()
