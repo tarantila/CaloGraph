@@ -239,7 +239,7 @@ class Settings(BaseSettings):
     )
     yazio_enabled: bool = False
     yazio_scheduler_enabled: bool = True
-    yazio_proxy_url: str = Field(default="", repr=False)
+    yazio_proxy_url: str = Field(default="", exclude=True, repr=False)
     yazio_api_base_url: str = Field(
         default=YAZIO_API_BASE_URL_DEFAULT,
         min_length=1,

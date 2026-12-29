@@ -241,6 +241,25 @@ def test_yazio_sdk_non_secret_defaults_are_internal_and_stable() -> None:
     assert configured.yazio_sdk_client_secret == YAZIO_SDK_CLIENT_SECRET_DEFAULT
 
 
+@pytest.mark.parametrize("proxy", ["", "http://proxy.invalid:8888", "https://proxy.invalid:8888",
+                                   "http://synthetic-user:synthetic-password@proxy.invalid:8888"])
+def test_yazio_proxy_accepts_selected_origins_without_exposing_credentials(proxy: str) -> None:
+    configured = Settings(_env_file=None, environment="development", yazio_proxy_url=proxy)
+    assert configured.yazio_proxy_url == proxy
+    assert "yazio_proxy_url" not in configured.model_dump()
+    assert "yazio_proxy_url" not in repr(configured)
+    assert "synthetic-password" not in repr(configured)
+
+
+@pytest.mark.parametrize("proxy", ["socks5://proxy.invalid:8888", "http://proxy.invalid/path",
+                                   "http://proxy.invalid?token=synthetic-password",
+                                   "file:///synthetic-password", "http://proxy.invalid/#fragment"])
+def test_yazio_proxy_rejects_non_proxy_origins_without_echoing_input(proxy: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        Settings(_env_file=None, environment="development", yazio_proxy_url=proxy)
+    assert "synthetic-password" not in str(caught.value)
+
+
 def test_yazio_templates_and_compose_keep_sdk_credentials_optional() -> None:
     repository_roots = (
         Path(__file__).resolve().parents[2],
@@ -273,12 +292,12 @@ def test_yazio_templates_and_compose_keep_sdk_credentials_optional() -> None:
         assert "YAZIO_SDK_USER_AGENT" not in content
         assert "YAZIO_SDK_CLIENT_ID" not in content
     assert "YAZIO_ENABLED: ${YAZIO_ENABLED:-false}" in compose
-    assert compose.count("YAZIO_SCHEDULER_ENABLED: ${YAZIO_SCHEDULER_ENABLED:-true}") == 2
-    assert compose.count("YAZIO_SDK_CLIENT_ID: ${YAZIO_SDK_CLIENT_ID-}") == 2
-    assert compose.count("YAZIO_SDK_CLIENT_SECRET: ${YAZIO_SDK_CLIENT_SECRET-}") == 2
+    assert compose.count("YAZIO_SCHEDULER_ENABLED: ${YAZIO_SCHEDULER_ENABLED:-true}") == 1
+    assert compose.count("YAZIO_SDK_CLIENT_ID: ${YAZIO_SDK_CLIENT_ID-}") == 1
+    assert compose.count("YAZIO_SDK_CLIENT_SECRET: ${YAZIO_SDK_CLIENT_SECRET-}") == 1
     assert "${YAZIO_SDK_CLIENT_SECRET:-" not in compose
     assert "${YAZIO_SDK_CLIENT_SECRET:-" not in development_compose
-    assert development_compose.count('YAZIO_ENABLED: ${YAZIO_ENABLED:-true}') == 2
+    assert development_compose.count('YAZIO_ENABLED: ${YAZIO_ENABLED:-true}') == 1
     assert 'YAZIO_ENABLED: "true"' in development_compose
     assert 'YAZIO_SCHEDULER_ENABLED: "false"' in development_compose
     operational_defaults = {
