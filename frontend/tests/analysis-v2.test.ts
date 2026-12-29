@@ -5731,6 +5731,7 @@ describe('Analysis V2 detail views', () => {
 
     previousChartAmberStyle = document.documentElement.style.getPropertyValue('--chart-series-amber')
     document.documentElement.style.setProperty('--chart-series-amber', '#d97706')
+    setThemePreference('dark')
     setThemePreference('light')
     const first = await mountAnalysis(path, [...DEFAULT_ACTIVE_CARD_IDS], userId)
     const viewSwitch = (wrapper: VueWrapper) =>
