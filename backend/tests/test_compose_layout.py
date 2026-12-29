@@ -19,6 +19,7 @@ def repository_root() -> Path:
 def compose_config(
     *profiles: str,
     compose_file: str = 'docker-compose-dev.yml',
+    extra_files: tuple[Path, ...] = (),
     **overrides: str,
 ) -> dict:
     if not shutil.which('docker'):
@@ -28,6 +29,8 @@ def compose_config(
     root = repository_root()
     command = ['docker', 'compose', '--env-file', '/dev/null',
                '-f', str(root / compose_file)]
+    for path in extra_files:
+        command.extend(['-f', str(path)])
     for profile in profiles:
         command.extend(['--profile', profile])
     environment = {
@@ -60,7 +63,7 @@ def compose_config(
 def test_application_log_level_reaches_backend_and_scheduler(compose_file: str) -> None:
     defaults = compose_config(compose_file=compose_file)['services']
     configured = compose_config(compose_file=compose_file, APP_LOG_LEVEL='debug')['services']
-    for service in ('backend', 'yazio-scheduler'):
+    for service in ('backend',):
         assert defaults[service]['environment']['APP_LOG_LEVEL'] == 'info'
         assert configured[service]['environment']['APP_LOG_LEVEL'] == 'debug'
 
@@ -110,15 +113,12 @@ def test_default_development_builds_local_images_and_scheduler_waits_for_backend
         name: service for name, service in config['services'].items()
         if not service.get('profiles')
     }
-    assert set(services) == {'postgres', 'backend', 'frontend', 'yazio-scheduler'}
-    backend, frontend, scheduler = (services[name] for name in ('backend', 'frontend', 'yazio-scheduler'))
+    assert set(services) == {'postgres', 'backend', 'frontend'}
+    backend, frontend = (services[name] for name in ('backend', 'frontend'))
     assert backend['build']['target'] == 'backend-development'
     assert frontend['build']['target'] == 'frontend-development'
-    assert backend['image'] == scheduler['image'] == 'calograph-backend-dev:edge'
+    assert backend['image'] == 'calograph-backend-dev:edge'
     assert frontend['image'] == 'calograph-frontend-dev:edge'
-    assert scheduler['pull_policy'] == 'never'
-    assert 'build' not in scheduler
-    assert scheduler['depends_on']['backend']['condition'] == 'service_healthy'
     assert frontend['ports'][0]['target'] == 5173
 
 
@@ -187,13 +187,52 @@ def test_review_retains_owned_volume_and_does_not_require_review_variables_for_o
 def test_withings_runs_only_in_backend_with_configurable_schedule(compose_file: str) -> None:
     services = compose_config(compose_file=compose_file)["services"]
     assert "withings-scheduler" not in services
-    assert "yazio-scheduler" in services
+    assert "yazio-scheduler" not in services
     backend = services["backend"]["environment"]
     assert backend["WITHINGS_ENABLED"] == "false"
     assert backend["WITHINGS_SCHEDULER_ENABLED"] == "true"
     assert backend["WITHINGS_SYNC_INTERVAL_HOURS"] == "24"
     assert backend["WITHINGS_SYNC_DAYS"] == "7"
     assert backend["WITHINGS_SCHEDULER_POLL_SECONDS"] == "60"
-    scheduler = services["yazio-scheduler"]
-    assert "run-yazio-scheduler" in scheduler["command"]
-    assert "WITHINGS_SCHEDULER_ENABLED" not in scheduler.get("environment", {})
+    assert backend["YAZIO_SCHEDULER_ENABLED"] == "true"
+    assert backend["YAZIO_SYNC_INTERVAL_HOURS"] == "6"
+    assert backend["YAZIO_SYNC_DAYS"] == "7"
+    assert backend["YAZIO_SCHEDULER_POLL_SECONDS"] == "60"
+    assert backend["YAZIO_SCHEDULER_JITTER_MINUTES"] == "30"
+    assert backend["YAZIO_PROXY_URL"] == ""
+    assert services["backend"]["stop_grace_period"] == "35m0s"
+
+
+@pytest.mark.parametrize("compose_file", ["docker-compose.yml", "docker-compose-dev.yml"])
+def test_selective_proxy_overlay_preserves_backend_and_database_networks(tmp_path, compose_file) -> None:
+    original = compose_config(compose_file=compose_file)["services"]
+    overlay = tmp_path / "operator-vpn.yml"
+    overlay.write_text("""
+services:
+  backend:
+    environment:
+      YAZIO_PROXY_URL: http://gluetun:8888
+    networks:
+      yazio-proxy: {}
+  gluetun:
+    image: synthetic-vpn:unused
+    environment:
+      HTTPPROXY: "on"
+    networks:
+      yazio-proxy: {}
+networks:
+  yazio-proxy:
+    internal: true
+""")
+    resolved = compose_config(compose_file=compose_file, extra_files=(overlay,))
+    services = resolved["services"]
+    backend = services["backend"]
+    assert set(backend["networks"]) == set(original["backend"]["networks"]) | {"yazio-proxy"}
+    assert "network_mode" not in backend
+    assert backend["environment"]["YAZIO_PROXY_URL"] == "http://gluetun:8888"
+    assert not {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} & backend["environment"].keys()
+    assert services["postgres"]["networks"] == original["postgres"]["networks"]
+    assert services["frontend"]["networks"] == original["frontend"]["networks"]
+    assert resolved["networks"]["yazio-proxy"]["internal"] is True
+    assert not services["gluetun"].get("ports")
+    assert overlay.read_text().startswith("\nservices:")

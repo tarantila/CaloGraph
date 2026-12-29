@@ -41,6 +41,15 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Run YAZIO, Withings, and hourly security maintenance in independent backend
+  lifespan threads under a PostgreSQL-elected leader; persist maintenance cadence
+  across leader changes and retain YAZIO scheduling/import semantics.
+- Remove the separate YAZIO scheduler service and competing CLI scheduler starts.
+  Migrate only the current Compose project's obsolete scheduler containers during
+  updates, with verified shutdown before backend startup and no orphan/volume removal.
+- Add selective `YAZIO_PROXY_URL` routing without direct fallback, overlay preflight,
+  and explicit Gluetun migration guidance for v0.8.0.
+
 - Prioritize concise interpretation and practical next steps in Nutrition
   Expert conversations, retaining numerical comparisons when they matter or
   are requested.

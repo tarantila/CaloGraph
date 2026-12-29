@@ -1,7 +1,7 @@
 # Security monitoring and audit events
 
 CaloGraph writes security-relevant application events as one JSON object per
-line on the `backend` or `yazio-scheduler` standard output stream. These events
+line on the `backend` standard output stream. These events
 are separate from ordinary request and scheduler messages and can be selected
 by their `event` field.
 
@@ -131,3 +131,12 @@ failure and disk usage, and test that the following conditions generate alerts:
 Do not attach production logs to public issues. When diagnostic sharing is
 necessary, remove request IDs and pseudonymous references as well as ordinary
 personal data.
+
+Hourly security maintenance runs in the backend even with every provider disabled.
+The elected scheduler deletes expired rate-limit buckets, recovery tokens,
+sessions, WebAuthn challenges, and security-audit events according to retention.
+Its next execution is persisted transactionally in `scheduler_maintenance_state`,
+so worker restarts and leader changes do not repeat a completed hourly cleanup.
+Monitor `provider_scheduler_leader_acquired`, `provider_scheduler_leadership_lost`,
+`provider_scheduler_provider_failed`, and `scheduler_maintenance_cleanup` in backend
+logs. Errors contain exception types, never provider bodies or proxy credentials.

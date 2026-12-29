@@ -136,11 +136,12 @@ CALOGRAPH_VERSION=vX.Y.Z
 Then pull and start without allowing a local source rebuild:
 
 ```bash
-docker compose pull backend frontend yazio-scheduler
-docker compose up -d --no-build --wait backend frontend yazio-scheduler
+# For an existing installation, use scripts/update-containers.sh for scheduler migration.
+docker compose pull backend frontend
+docker compose up -d --no-build --wait backend frontend
 ```
 
-The backend and scheduler deliberately use the same backend image.
+The backend image also contains the lifespan-owned provider schedulers.
 
 The first GHCR publication creates private packages. Before documenting an
 anonymous installation, make `calograph-backend`, `calograph-frontend`, and

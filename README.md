@@ -142,7 +142,8 @@ and user-scoped. Enabling direct YAZIO sync deliberately communicates with YAZIO
 Compatible historical `days.json` and `nutrients.json` files can be imported
 independently of direct sync; `yazio-exporter` is only an optional external
 producer of those files, not a runtime dependency. CaloGraph is independent of
-and not endorsed by YAZIO. See [YAZIO sync](docs/yazio-sync.md) and
+and not endorsed by YAZIO. For upgrades, including operator VPN overlays, follow
+[the v0.8.0 migration guide](docs/upgrade-v0.8.0.md). See [YAZIO sync](docs/yazio-sync.md) and
 [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Quick start (local/private)
@@ -163,7 +164,9 @@ docker compose -f docker-compose-dev.yml ps
 
 `make dev` runs the same detached build/start command. The standalone
 `docker-compose-dev.yml` starts PostgreSQL, the reload-enabled backend, the Vite
-frontend, and `yazio-scheduler`; do not combine it with production Compose.
+and frontend; do not combine it with production Compose. YAZIO and Withings
+automatic synchronization and hourly security cleanup run inside the backend
+under one PostgreSQL-elected leader, with independent worker threads.
 Local images default to `calograph-backend-dev:edge` and
 `calograph-frontend-dev:edge`. Set `CALOGRAPH_DEV_VERSION` to change their local
 tag independently of the production `CALOGRAPH_VERSION`.
@@ -346,8 +349,7 @@ demo account already exists, preserving its data and preferences.
 
 The start command remains the supported restart path after a VM reboot. It
 selects only the review services from the `analysis-review` profile under
-`calograph-analysis-v2-review`, without the development scheduler or ordinary
-development stack. Secrets persist outside the repository at
+`calograph-analysis-v2-review`, without the ordinary development stack. Secrets persist outside the repository at
 `${XDG_DATA_HOME:-$HOME/.local/share}/calograph/analysis-review/secrets`;
 locations under the repository or `/tmp` are rejected. An existing database
 volume must have this review project's Compose ownership labels and matching,

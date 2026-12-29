@@ -925,3 +925,47 @@ def test_provider_context_details_match_security_event_contract() -> None:
         reason="invalid_response",
         details={"mode": "manual", **details},
     )
+def test_yazio_proxy_is_explicit_and_never_uses_environment_fallback(monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    proxy = "http://private-proxy.invalid:8888"
+    monkeypatch.setattr(settings, "yazio_proxy_url", proxy)
+    monkeypatch.setenv("HTTPS_PROXY", "http://unexpected-proxy.invalid:8888")
+    monkeypatch.setenv("NO_PROXY", "*")
+    inner = Mock()
+    inner.handle_request.side_effect = httpx.ProxyError("synthetic proxy unavailable")
+    factory = Mock(return_value=inner)
+    monkeypatch.setattr(httpx, "HTTPTransport", factory)
+    options = yazio_sdk_provider._httpx_args()
+    assert options["trust_env"] is False
+    transport = options["transport"]
+    with pytest.raises(httpx.ProxyError):
+        transport.handle_request(httpx.Request("GET", "https://yzapi.yazio.com"))
+    factory.assert_called_once_with(proxy=proxy, trust_env=False)
+    assert inner.handle_request.call_count == 1
+    transport.close()
+
+
+def test_yazio_https_connect_uses_selected_loopback_proxy(monkeypatch) -> None:
+    import socketserver
+    import threading
+
+    seen = []
+
+    class Proxy(socketserver.BaseRequestHandler):
+        def handle(self):
+            seen.append(self.request.recv(4096).split(b"\r\n", 1)[0])
+            self.request.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Proxy) as server:
+        worker = threading.Thread(target=server.handle_request, daemon=True)
+        worker.start()
+        monkeypatch.setattr(settings, "yazio_proxy_url", f"http://127.0.0.1:{server.server_address[1]}")
+        options = yazio_sdk_provider._httpx_args()
+        try:
+            with httpx.Client(**options, timeout=1) as client, pytest.raises(httpx.ProxyError):
+                client.get("https://synthetic-provider.invalid/")
+        finally:
+            worker.join(2)
+        assert not worker.is_alive()
+    assert seen == [b"CONNECT synthetic-provider.invalid:443 HTTP/1.1"]

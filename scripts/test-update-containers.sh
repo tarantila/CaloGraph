@@ -31,20 +31,42 @@ setup_case() {
 #!/bin/sh
 set -eu
 printf 'docker:%s\n' "$*" >>"$TRACE_FILE"
-case "${FAKE_STOP_RESULT:-success}" in
-  complete)
-    if [ "$*" = "compose stop backend yazio-scheduler" ]; then
-      printf 'stop-result:none-stopped\n' >>"$TRACE_FILE"
-      exit 1
+case "$*" in
+  "compose config --quiet") [ "${FAKE_INVALID_CONFIG:-0}" != 1 ] ;;
+  "compose --profile * config --format json")
+    if [ "${FAKE_OVERLAY:-0}" = 1 ]; then
+      printf '%s\n' '{"name":"synthetic-project","services":{"backend":{},"yazio-scheduler":{"profiles":["disabled"]}}}'
+    elif [ "${FAKE_BACKEND_VPN:-0}" = 1 ]; then
+      printf '%s\n' '{"name":"synthetic-project","services":{"backend":{"network_mode":"service:gluetun"}}}'
+    else
+      printf '%s\n' '{"name":"synthetic-project","services":{"backend":{}}}'
     fi
-    ;;
-  partial)
-    if [ "$*" = "compose stop backend yazio-scheduler" ]; then
-      printf 'stop-result:backend-stopped\n' >>"$TRACE_FILE"
-      printf 'stop-result:yazio-scheduler-failed\n' >>"$TRACE_FILE"
-      exit 1
-    fi
-    ;;
+    [ "${FAKE_CONFIG_FAIL:-0}" != 1 ] ;;
+  "ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler")
+    if [ "${FAKE_LEGACY:-none}" != none ] && [ ! -f "$TRACE_FILE.removed" ]; then
+      printf 'abc123\n'
+    fi ;;
+  inspect*)
+    if [ "${FAKE_FOREIGN:-0}" = 1 ]; then
+      printf 'foreign-project|yazio-scheduler|false|false|no|bridge\n'
+    elif [ "${FAKE_VPN:-0}" = 1 ]; then
+      printf 'synthetic-project|yazio-scheduler|false|false|no|container:gluetun\n'
+    elif [ -f "$TRACE_FILE.stopped" ] && [ "${FAKE_STILL_RUNNING:-0}" != 1 ]; then
+      printf 'synthetic-project|yazio-scheduler|false|false|no|bridge\n'
+    elif [ "${FAKE_LEGACY:-none}" = stopped ]; then
+      printf 'synthetic-project|yazio-scheduler|false|false|unless-stopped|bridge\n'
+    else
+      printf 'synthetic-project|yazio-scheduler|true|false|unless-stopped|bridge\n'
+    fi ;;
+  "update --restart=no abc123") [ "${FAKE_RESTART_FAIL:-0}" != 1 ] ;;
+  "stop --time 2100 abc123")
+    [ "${FAKE_LEGACY_STOP_FAIL:-0}" != 1 ]
+    : >"$TRACE_FILE.stopped" ;;
+  "rm abc123") : >"$TRACE_FILE.removed" ;;
+  "compose stop --timeout 2100 backend") [ "${FAKE_STOP_RESULT:-success}" = success ] ;;
+  "compose pull postgres backend frontend") [ "${FAKE_PULL_FAIL:-0}" != 1 ] ;;
+  "compose exec -T backend python -m app.scheduler_healthcheck") [ "${FAKE_TAKEOVER_FAIL:-0}" != 1 ] ;;
+  "compose up -d --no-build --wait postgres backend frontend") [ "${FAKE_START_FAIL:-0}" != 1 ] ;;
 esac
 EOF
   cat >"$CASE_PROJECT/scripts/backup-postgres.sh" <<'EOF'
@@ -86,47 +108,15 @@ assert_trace() {
   printf '%s\n' "$@" >"$expected_file"
   diff -u "$expected_file" "$CASE_TRACE" || fail 'operation order or recipient path was incorrect.'
 }
-expect_writer_stop_failure() {
-  local stop_result=$1
-  setup_case "writer_stop_${stop_result}_failure"
-  local recipients="$CASE_ROOT/recipients.txt"
-  printf '%s\n' 'synthetic public recipient' >"$recipients"
-  CASE_EXPECTED=$recipients
-  if run_update "BACKUP_AGE_RECIPIENTS_FILE=$recipients" "FAKE_STOP_RESULT=$stop_result" \
-    >"$CASE_ROOT/stdout" 2>"$CASE_ROOT/stderr"; then
-    fail "container update succeeded after a $stop_result writer-stop failure."
-  fi
-  if grep -Fq 'Container-Update abgeschlossen.' "$CASE_ROOT/stdout" "$CASE_ROOT/stderr"; then
-    fail "container update reported success after a $stop_result writer-stop failure."
-  fi
-  case "$stop_result" in
-    complete)
-      assert_trace \
-        'docker:compose config --quiet' \
-        "backup-postgres:$recipients" \
-        'docker:compose pull postgres backend frontend yazio-scheduler' \
-        'docker:compose stop backend yazio-scheduler' \
-        'stop-result:none-stopped'
-      ;;
-    partial)
-      assert_trace \
-        'docker:compose config --quiet' \
-        "backup-postgres:$recipients" \
-        'docker:compose pull postgres backend frontend yazio-scheduler' \
-        'docker:compose stop backend yazio-scheduler' \
-        'stop-result:backend-stopped' \
-        'stop-result:yazio-scheduler-failed'
-      ;;
-    *) fail "unknown mocked writer-stop result: $stop_result." ;;
-  esac
-}
 
 
 expect_failure_before_backup() {
   if run_update "$@" >"$CASE_ROOT/stdout" 2>"$CASE_ROOT/stderr"; then
     fail 'invalid recipient configuration unexpectedly succeeded.'
   fi
-  assert_trace 'docker:compose config --quiet'
+  assert_trace 'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler'
 }
 
 # Explicit process environment must override the project .env value.
@@ -140,13 +130,15 @@ CASE_EXPECTED=$environment_recipients
 run_update "BACKUP_AGE_RECIPIENTS_FILE=$environment_recipients"
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$environment_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
-expect_writer_stop_failure complete
-expect_writer_stop_failure partial
 
 # The parser accepts whitespace and matching quotes, and never executes other dotenv fields.
 setup_case dotenv_fallback
@@ -160,11 +152,15 @@ run_update BACKUP_SECRETS=1
 [ ! -e "$marker" ] || fail 'shell-looking dotenv content was executed.'
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$fallback_recipients" \
   "backup-secrets:$fallback_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # Normal single-quoted dotenv values are resolved literally as well.
@@ -177,10 +173,14 @@ CASE_EXPECTED=$single_quoted_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$single_quoted_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # A recipient-looking line inside a multiline unrelated value is not an assignment.
@@ -199,10 +199,14 @@ CASE_EXPECTED=$configured_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$configured_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # Compose-supported leading punctuation and colon separators also delimit assignments.
@@ -224,10 +228,14 @@ CASE_EXPECTED=$configured_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$configured_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # Escaped single quotes are decoded as literal path characters, not evaluated.
@@ -240,10 +248,14 @@ CASE_EXPECTED=$escaped_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$escaped_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # Assignments after a same-line quoted value must still protect later multiline values.
@@ -262,10 +274,14 @@ CASE_EXPECTED=$configured_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$configured_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # A comment-looking line can close an unrelated multiline value.
@@ -281,10 +297,14 @@ CASE_EXPECTED=$configured_recipients
 run_update
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$configured_recipients" \
-  'docker:compose pull postgres backend frontend yazio-scheduler' \
-  'docker:compose stop backend yazio-scheduler' \
-  'docker:compose up -d --no-build --wait --remove-orphans' \
+  'docker:compose pull postgres backend frontend' \
+  'docker:compose stop --timeout 2100 backend' \
+  'docker:compose up -d --no-build --wait postgres backend frontend' \
+  'docker:compose exec -T backend python -m app.scheduler_healthcheck' \
+  'docker:compose exec -T backend python -m app.healthcheck' \
   'docker:compose ps'
 
 # Missing configuration fails before the encrypted backup and every container operation.
@@ -336,6 +356,52 @@ if run_update "BACKUP_AGE_RECIPIENTS_FILE=$backup_recipients" FAKE_BACKUP_FAIL=1
 fi
 assert_trace \
   'docker:compose config --quiet' \
+  'docker:compose --profile * config --format json' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
   "backup-postgres:$backup_recipients"
 
 printf 'Update-containers recipient tests passed.\n'
+
+# Migration scenarios are fully mocked; no daemon or provider is contacted.
+for legacy in running stopped; do
+  setup_case "legacy_$legacy"
+  recipients="$CASE_ROOT/recipients.txt"
+  printf '%s\n' 'synthetic public recipient' >"$recipients"
+  CASE_EXPECTED=$recipients
+  run_update "BACKUP_AGE_RECIPIENTS_FILE=$recipients" "FAKE_LEGACY=$legacy"
+  python3 - "$CASE_TRACE" <<'CHECK'
+import sys
+from pathlib import Path
+trace = Path(sys.argv[1]).read_text()
+assert trace.index("docker:update --restart=no abc123") < trace.index("docker:stop --time 2100 abc123")
+assert trace.index("docker:stop --time 2100 abc123") < trace.index("docker:compose up ") < trace.index("docker:rm abc123")
+assert "--remove-orphans" not in trace and "--volumes" not in trace
+assert "docker:rm abc123\n" in trace and "-f" not in trace.split("docker:rm ")[1].splitlines()[0]
+CHECK
+  # Repeating the update sees no obsolete container, so it cannot remove it twice.
+  run_update "BACKUP_AGE_RECIPIENTS_FILE=$recipients" "FAKE_LEGACY=$legacy"
+  [ "$(grep -c '^docker:rm abc123$' "$CASE_TRACE")" = 1 ] || fail 'migration not idempotent'
+done
+
+for condition in LEGACY_STOP_FAIL RESTART_FAIL STILL_RUNNING FOREIGN VPN OVERLAY BACKEND_VPN STOP_RESULT START_FAIL TAKEOVER_FAIL INVALID_CONFIG CONFIG_FAIL PULL_FAIL; do
+  setup_case "migration_failure_$condition"
+  recipients="$CASE_ROOT/recipients.txt"
+  printf '%s\n' 'synthetic public recipient' >"$recipients"
+  CASE_EXPECTED=$recipients
+  value=1
+  [ "$condition" != STOP_RESULT ] || value=failure
+  if run_update "BACKUP_AGE_RECIPIENTS_FILE=$recipients" FAKE_LEGACY=running "FAKE_$condition=$value" \
+    >"$CASE_ROOT/stdout" 2>"$CASE_ROOT/stderr"; then
+    fail "unsafe migration succeeded for $condition"
+  fi
+  if [ "$condition" != START_FAIL ] && [ "$condition" != TAKEOVER_FAIL ] && grep -q '^docker:compose up ' "$CASE_TRACE"; then
+    fail "new backend started after $condition"
+  fi
+  ! grep -q '^docker:rm ' "$CASE_TRACE" || fail "removed container after $condition"
+  ! grep -q 'Container-Update abgeschlossen' "$CASE_ROOT/stdout" || fail 'failure reported as success'
+  if [ "$condition" = OVERLAY ] || [ "$condition" = VPN ] || [ "$condition" = BACKEND_VPN ] || [ "$condition" = INVALID_CONFIG ]; then
+    grep -q 'docs/upgrade-v0.8.0.md' "$CASE_ROOT/stderr" || fail 'migration instructions missing'
+    ! grep -q '^backup-postgres:' "$CASE_TRACE" || fail 'overlay preflight happened too late'
+  fi
+done
+printf 'Update migration tests passed.\n'

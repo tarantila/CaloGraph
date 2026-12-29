@@ -18,12 +18,10 @@
 - Compose mounts the five source files as service-scoped secrets under
   `/run/secrets`; it does not place their values or a password-bearing database
   URL in container environments. PostgreSQL receives only its password,
-  `backend` receives all five, `yazio-scheduler` receives only the database
-  password, YAZIO credential key, and shared rate-limit key required by the
-  deployment-wide provider circuit breaker, and `frontend` receives none. The
-  scheduler never receives the session or MFA-encryption key.
-- Production uses only `docker compose -f docker-compose.yml ...`: its four
-  default runtime services and opt-in backup agent are unchanged. Development,
+  `backend` receives all five and `frontend` receives none. Automatic provider
+  synchronization and security cleanup run inside the backend.
+- Production uses only `docker compose -f docker-compose.yml ...`: its three
+  default runtime services are PostgreSQL, backend, and frontend, plus an opt-in backup agent. Development,
   test runners, ephemeral databases, E2E/Verification, and Analysis Review live
   only in the standalone `docker-compose-dev.yml`. Do not combine the files.
 - PostgreSQL remains on the internal Docker network without a host port.
@@ -58,19 +56,21 @@
 
 The Compose services use `restart: unless-stopped`, internal health checks,
 `no-new-privileges`, read-only filesystems for the frontend and Python
-services, and bounded Docker log rotation. The YAZIO scheduler writes a
-heartbeat to its ephemeral `/tmp`; its health check detects a stuck scheduler
-independently of the backend.
+services, and bounded Docker log rotation. The backend owns independent provider
+and maintenance threads; PostgreSQL session advisory locks elect one scheduler
+across workers and replicas. Leadership checks validate both session PID and actual
+lock ownership. Shutdown cancels polling/pacing and drains started account work
+before releasing leadership. A 35-minute Docker stop grace covers the maximum
+supported 30-minute YAZIO operation deadline and final database commits.
 
-Runtime traffic is split across three Docker networks. `frontend` and
-`backend` share the `edge` network, `backend`, `yazio-scheduler`, and
-`postgres` share the externally isolated `data` network, and only the
-scheduler joins the additional `egress` network. PostgreSQL therefore has no
-external gateway and is not reachable from the frontend. The frontend,
-backend, and scheduler drop every Linux capability. PostgreSQL also drops all
-capabilities and adds back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`,
-and `SETUID`, which its official entrypoint needs for fresh initialization and
-the switch to its unprivileged runtime user.
+Runtime traffic uses two Docker networks. Frontend and backend share `edge`;
+backend and PostgreSQL share internal `data`. PostgreSQL has no external gateway
+or frontend access. Provider calls use the backend's existing egress. For selective
+YAZIO VPN routing, configure `YAZIO_PROXY_URL` and follow
+[the v0.8.0 upgrade guide](upgrade-v0.8.0.md); do not move the entire backend into
+Gluetun's network namespace. The frontend and backend drop every Linux capability.
+PostgreSQL adds back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, and `SETUID`
+for initialization and its runtime user switch.
 
 The root `Dockerfile` provides separate `backend-runtime` and
 `frontend-runtime` targets. Both production targets switch to an unprivileged
@@ -168,7 +168,7 @@ Before public operation, keep the default explicit 3.05-second connect timeout,
 full-operation deadline unless measured provider behavior requires a change.
 Saving credentials and starting a manual sync share independent per-user and
 per-IP limits of two attempts per ten minutes. PostgreSQL advisory locks cap
-active YAZIO operations at two across all backend workers and the scheduler,
+active YAZIO operations at two across all backend workers and scheduled/manual paths,
 while a database-backed circuit breaker pauses provider calls after five
 provider or deadline failures in ten minutes. No Redis service or
 general-purpose job queue is required. Historical YAZIO date ranges are
@@ -178,11 +178,11 @@ days, so their runtime must not be assumed to fit in an HTTP request.
 Authentication failures are not retried and do not affect the shared circuit
 breaker. They disable scheduled sync only for the affected account; saving and
 successfully verifying new credentials enables it again. Set
-`YAZIO_ENABLED=false` and recreate the backend and scheduler to use the
+`YAZIO_ENABLED=false` and recreate the backend to use the
 operational kill switch:
 
 ```bash
-docker compose up -d --force-recreate backend yazio-scheduler
+docker compose up -d --force-recreate backend
 ```
 
 Compose exposes optional CPU, memory, and PID ceilings for every runtime
@@ -190,7 +190,7 @@ container. They remain disabled by default because legitimate Apple Health
 histories and self-hosted machines vary widely in size; Docker-host or parent
 cgroup constraints still apply. For an internet-facing installation, measure
 the workload and uncomment the concrete `FRONTEND_*`, `BACKEND_*`,
-`YAZIO_SCHEDULER_*`, and `POSTGRES_*` starting values in the environment
+and `POSTGRES_*` starting values in the environment
 template. A 2-GiB backend ceiling is the initial recommendation for the
 default 500-MiB upload configuration. Keep it comfortably above
 `BACKEND_TMPFS_BYTES` because tmpfs pages count toward container memory usage.
@@ -204,9 +204,8 @@ same migration.
 
 ## Fail-closed production validation
 
-The backend checks production safety before running migrations. The YAZIO
-scheduler performs a role-specific check before entering its loop and therefore
-does not need access to web-session or reverse-proxy secrets. Backend startup
+The backend checks production safety before running migrations and starting its
+lifespan-owned scheduler. Backend startup
 is rejected when the public origin is not HTTPS, secure cookies or HSTS are
 disabled, known development secrets or database passwords are present, secrets
 are reused, effective proxy trust remains loopback-only or uses the generic
@@ -224,7 +223,7 @@ Check status:
 ```bash
 docker compose config --quiet
 docker compose ps
-docker compose logs --no-color --tail=100 backend yazio-scheduler frontend
+docker compose logs --no-color --tail=100 backend frontend
 curl --fail http://127.0.0.1:8180/health
 ```
 
@@ -239,7 +238,7 @@ that are actually required.
 
 Docker logs rotate per service across at most three files of 10 MB each. This
 does not provide durable audit retention and does not replace free-space
-monitoring. The backend and scheduler emit allowlisted, pseudonymous JSON
+monitoring. The backend emits allowlisted, pseudonymous JSON
 security events; Internet-facing installations should forward them to a
 protected host or remote collector. Client IP addresses remain in the public
 proxy access log so host controls such as Fail2ban can act on them. Event fields,
@@ -256,14 +255,14 @@ The recommended process is documented in
 [backup-restore.md](backup-restore.md) and reproduced by
 `scripts/update-containers.sh`. Every update begins with a validated database
 dump. Source updates and container updates remain separate, auditable steps.
-The YAZIO SDK-only cutover uses an update quiescence step: after pulling
-images, `scripts/update-containers.sh` stops the old `backend` and
-`yazio-scheduler` before starting the new backend and applying migrations.
-Do not run an external one-off YAZIO sync concurrently; old writers must not
-create completed Nutrition runs without the durable projection-retry marker.
-If migration or startup fails after that stop, leave the writer services
-stopped until the new version is repaired; do not restart an old writer image
-against the migrated schema.
+The v0.8.0 scheduler migration requires [the upgrade preflight](upgrade-v0.8.0.md).
+The update script validates overlays, prepares images, identifies only this Compose
+project's legacy scheduler containers (including stopped ones), disables their
+restart policies, and verifies they stopped before stopping/recreating the backend.
+It removes only those obsolete containers without volumes or broad orphan cleanup.
+If stop, migration, or startup fails, it aborts without restarting old schedulers.
+Do not run external one-off imports concurrently. Never restart an older writer
+against a migrated schema; use a compatible tested restore procedure if needed.
 
 Release images are available from GHCR after the complete CI, exact-image
 browser/production-smoke tests, and high/critical vulnerability gate succeed.

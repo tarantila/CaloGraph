@@ -32,6 +32,13 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class SchedulerMaintenanceState(Base):
+    __tablename__ = "scheduler_maintenance_state"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (

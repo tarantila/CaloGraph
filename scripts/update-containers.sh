@@ -6,7 +6,66 @@ project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 backup_dir=${BACKUP_DIR:-"$project_root/backups"}
 
 cd "$project_root"
-docker compose config --quiet
+if ! docker compose config --quiet; then
+  printf 'Invalid target Compose configuration. A legacy yazio-scheduler overlay may now lack its removed base service/image: remove that obsolete service definition, retain Gluetun, and configure selective backend YAZIO_PROXY_URL. See docs/upgrade-v0.8.0.md. No containers were changed.\n' >&2
+  exit 1
+fi
+command -v python3 >/dev/null 2>&1 || {
+  printf 'Python 3 is required for the scheduler migration preflight.\n' >&2
+  exit 1
+}
+# Resolve every profile and the effective .env/COMPOSE_FILE/project name without
+# printing the rendered environment or touching operator-owned overlay files.
+target_config=$(docker compose --profile '*' config --format json) || exit 1
+preflight=$(printf '%s\n' "$target_config" | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+services = config.get("services", {})
+if "yazio-scheduler" in services:
+    sys.exit("Obsolete yazio-scheduler in resolved Compose overlay. Remove only that "
+             "service from your local overlay; keep Gluetun and its firewall. Configure "
+             "backend YAZIO_PROXY_URL=http://gluetun:8888 on a dedicated shared network "
+             "and enable Gluetun HTTP proxy. Do not move backend into the VPN network "
+             "namespace. See docs/upgrade-v0.8.0.md. No containers were changed.")
+backend = services.get("backend", {})
+if backend.get("network_mode", "").startswith(("service:", "container:")):
+    sys.exit("Backend network_mode would route all backend traffic through another "
+             "container. Use the selective YAZIO_PROXY_URL migration in "
+             "docs/upgrade-v0.8.0.md; preserve existing network boundaries.")
+name = config.get("name", "")
+if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name):
+    sys.exit("Cannot safely determine the current Compose project name.")
+print(name)
+print("proxy" if backend.get("environment", {}).get("YAZIO_PROXY_URL") else "direct")
+') || exit 1
+unset target_config
+project_name=$(printf '%s\n' "$preflight" | sed -n '1p')
+egress_mode=$(printf '%s\n' "$preflight" | sed -n '2p')
+legacy_ids=$(docker ps -aq \
+  --filter "label=com.docker.compose.project=$project_name" \
+  --filter 'label=com.docker.compose.service=yazio-scheduler')
+
+legacy_state() {
+  docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Running}}|{{.State.Restarting}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.NetworkMode}}' "$1"
+}
+assert_owned_scheduler() {
+  case "$1" in ''|*[!0-9a-f]*) printf 'Invalid legacy container ID.\n' >&2; exit 1 ;; esac
+  state=$(legacy_state "$1") || exit 1
+  case "$state" in
+    "$project_name|yazio-scheduler|"*) ;;
+    *) printf 'Legacy container ownership changed; aborting safely.\n' >&2; exit 1 ;;
+  esac
+}
+for legacy_id in $legacy_ids; do
+  assert_owned_scheduler "$legacy_id"
+  case "$state" in
+    *'|container:'*)
+      if [ "$egress_mode" != proxy ]; then
+        printf 'Legacy scheduler uses a container/VPN namespace. Configure selective backend YAZIO_PROXY_URL before updating; see docs/upgrade-v0.8.0.md. No containers were changed.\n' >&2
+        exit 1
+      fi ;;
+  esac
+done
 recipients_file=${BACKUP_AGE_RECIPIENTS_FILE:-}
 if [ -z "$recipients_file" ] && [ -f "$project_root/.env" ] && [ -r "$project_root/.env" ]; then
   recipients_file=$(
@@ -151,9 +210,31 @@ else
   printf 'Secret backup skipped. Set BACKUP_SECRETS=1 to create an age-encrypted copy.\n'
 fi
 
-docker compose pull postgres backend frontend yazio-scheduler
-printf 'Stopping old backend and YAZIO scheduler before the backend migration.\n'
-docker compose stop backend yazio-scheduler
-docker compose up -d --no-build --wait --remove-orphans
+docker compose pull postgres backend frontend
+# Disable daemon restart before stopping every matching container, including
+# already stopped instances. Never use global orphan/volume removal.
+for legacy_id in $legacy_ids; do
+  assert_owned_scheduler "$legacy_id"
+  docker update --restart=no "$legacy_id" >/dev/null
+  docker stop --time 2100 "$legacy_id" >/dev/null
+  assert_owned_scheduler "$legacy_id"
+  case "$state" in
+    "$project_name|yazio-scheduler|false|false|no|"*) ;;
+    *) printf 'Legacy scheduler is still running or restartable; update aborted.\n' >&2; exit 1 ;;
+  esac
+done
+printf 'Stopping old backend before applying backend migrations.\n'
+docker compose stop --timeout 2100 backend
+# All old writers have stopped before migrations/new automatic scheduling.
+docker compose up -d --no-build --wait postgres backend frontend
+docker compose exec -T backend python -m app.scheduler_healthcheck
+for legacy_id in $legacy_ids; do
+  assert_owned_scheduler "$legacy_id"
+  case "$state" in
+    "$project_name|yazio-scheduler|false|false|no|"*) docker rm "$legacy_id" >/dev/null ;;
+    *) printf 'Legacy scheduler state changed; refusing removal.\n' >&2; exit 1 ;;
+  esac
+done
+docker compose exec -T backend python -m app.healthcheck
 docker compose ps
-printf 'Container-Update abgeschlossen. Anwendung und YAZIO-Status jetzt prüfen.\n'
+printf 'Container-Update abgeschlossen. Backend-Scheduler und Provider-Status jetzt prüfen.\n'

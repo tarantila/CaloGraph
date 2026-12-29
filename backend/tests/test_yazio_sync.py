@@ -1012,6 +1012,75 @@ def test_due_yazio_sync_default_pacing_sleeps_exactly_once_for_two_accounts(
     assert sleeps == [90]
 
 
+def test_leadership_loss_during_pacing_prevents_next_account(monkeypatch) -> None:
+    connection_ids = [uuid4(), uuid4()]
+    cancelled = False
+    attempted = []
+    monkeypatch.setattr(yazio_sync, "due_yazio_connection_ids", lambda _now: connection_ids)
+
+    def run(identifier, **kwargs):
+        assert kwargs["should_continue"]()
+        attempted.append(identifier)
+        return object()
+
+    def pace():
+        nonlocal cancelled
+        cancelled = True
+
+    monkeypatch.setattr(yazio_sync, "run_scheduled_yazio_sync", run)
+    assert run_due_yazio_syncs(should_continue=lambda: not cancelled,
+                              between_connections=pace) == (1, 1)
+    assert attempted == connection_ids[:1]
+
+
+def test_lost_leadership_after_account_lock_does_not_update_schedule(db, user, monkeypatch) -> None:
+    _configure_key(monkeypatch)
+    connection = configure_yazio_connection(user, "owner@example.com", "synthetic-password")
+    before = connection.next_sync_at
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("cancelled leader fetched a provider")
+
+    monkeypatch.setattr(yazio_sync, "fetch_yazio_domain_transport", unexpected)
+    assert run_scheduled_yazio_sync(connection.id, should_continue=lambda: False) is None
+    db.expire_all()
+    assert connection.next_sync_at == before
+
+
+def test_multiple_accounts_keep_intervals_jitter_and_due_times_across_cycles(db, user, monkeypatch) -> None:
+    _configure_key(monkeypatch)
+    monkeypatch.setattr(settings, "yazio_enabled", True)
+    monkeypatch.setattr(settings, "yazio_scheduler_enabled", True)
+    monkeypatch.setattr(settings, "yazio_scheduler_jitter_minutes", 30)
+    monkeypatch.setattr(yazio_sync.secrets, "randbelow", lambda maximum: maximum - 1)
+    second = User(username="synthetic-second", password_hash="synthetic", timezone="America/New_York")
+    db.add(second)
+    db.commit()
+    connections = [configure_yazio_connection(owner, f"owner{index}@example.com", "synthetic-password",
+                                              sync_interval_minutes=interval)
+                   for index, (owner, interval) in enumerate([(user, 360), (second, 720)])]
+    connections = [db.get(YazioConnection, connection.id) for connection in connections]
+    for connection in connections:
+        connection.historical_sync_state = "completed"
+        connection.next_sync_at = datetime.now(UTC) - timedelta(minutes=1)
+    db.commit()
+    _mock_domain_transport(monkeypatch, lambda _email, _password, _start, end: {
+        "days": {end.isoformat(): {"energy": 1800, "protein": 120, "carb": 190, "fat": 60}},
+    })
+    waits = []
+    assert run_due_yazio_syncs(between_connections=lambda: waits.append(
+        yazio_sync.YAZIO_INTER_ACCOUNT_DELAY_SECONDS)) == (2, 2)
+    assert waits == [90]
+    db.expire_all()
+    for connection, interval in zip(connections, [360, 720], strict=True):
+        assert connection.next_sync_at - connection.last_success_at == timedelta(minutes=interval + 30)
+    persisted = [connection.next_sync_at for connection in connections]
+    # A fresh cycle/session after a worker restart must not replay accounts.
+    assert run_due_yazio_syncs(between_connections=lambda: pytest.fail("unexpected pacing")) == (0, 0)
+    db.expire_all()
+    assert [connection.next_sync_at for connection in connections] == persisted
+
+
 def test_scheduled_yazio_sync_rechecks_due_state_after_account_lock(
     db: Session,
     user: User,

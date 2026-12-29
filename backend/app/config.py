@@ -239,6 +239,7 @@ class Settings(BaseSettings):
     )
     yazio_enabled: bool = False
     yazio_scheduler_enabled: bool = True
+    yazio_proxy_url: str = Field(default="", repr=False)
     yazio_api_base_url: str = Field(
         default=YAZIO_API_BASE_URL_DEFAULT,
         min_length=1,
@@ -485,6 +486,17 @@ class Settings(BaseSettings):
                     "TRUSTED_PROXY_NETWORKS must contain comma-separated IP addresses or CIDRs"
                 ) from exc
         return ",".join(entries)
+
+    @field_validator("yazio_proxy_url")
+    @classmethod
+    def valid_yazio_proxy_url(cls, value: str) -> str:
+        if not value:
+            return ""
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+            raise ValueError("YAZIO_PROXY_URL must be an HTTP(S) proxy origin")
+        return value
 
     @field_validator("yazio_api_base_url")
     @classmethod

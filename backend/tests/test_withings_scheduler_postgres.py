@@ -5,7 +5,7 @@ import os
 import pytest
 
 from app.database import engine
-from app.services.withings_scheduler_supervisor import acquire_scheduler_leadership
+from app.services.provider_scheduler import acquire_scheduler_leadership
 
 POSTGRES_TESTS_ENABLED = (
     os.environ.get("CALOGRAPH_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") == "1"

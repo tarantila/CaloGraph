@@ -226,10 +226,13 @@ def purge_expired_rate_limit_buckets(
     db: Session,
     retention_hours: int,
     now: datetime | None = None,
+    *,
+    commit: bool = True,
 ) -> int:
     cutoff = (now or datetime.now(UTC)) - timedelta(hours=retention_hours)
     result = db.execute(
         delete(RateLimitBucket).where(RateLimitBucket.window_start < cutoff)
     )
-    db.commit()
+    if commit:
+        db.commit()
     return int(getattr(result, "rowcount", 0) or 0)

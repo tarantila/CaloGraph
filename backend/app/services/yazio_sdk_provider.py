@@ -101,7 +101,9 @@ class _BoundedResponseStream(httpx.SyncByteStream):
 
 class _BoundedHTTPTransport(httpx.BaseTransport):
     def __init__(self) -> None:
-        self._transport = httpx.HTTPTransport()
+        self._transport = httpx.HTTPTransport(
+            proxy=settings.yazio_proxy_url or None, trust_env=False,
+        )
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         response = self._transport.handle_request(request)
@@ -121,7 +123,7 @@ class _BoundedHTTPTransport(httpx.BaseTransport):
 
 
 def _httpx_args() -> dict[str, Any]:
-    return {"transport": _BoundedHTTPTransport()}
+    return {"transport": _BoundedHTTPTransport(), "trust_env": False}
 
 _MISSING = object()
 

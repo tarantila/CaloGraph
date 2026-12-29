@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import select
 
 import app.cli as cli
-from app.models import AccountRecoveryToken, ImportBatch
+from app.models import ImportBatch
 from app.services.analysis_demo import demo_user_id
 
 
@@ -133,24 +133,8 @@ def test_seed_cli_adds_follow_up_meals_and_their_projection_days(db, user, monke
     ]
 
 
-def test_one_shot_scheduler_completes_security_cleanup_cycle(db, user, monkeypatch, capsys) -> None:
+def test_legacy_cli_scheduler_refuses_even_one_shot() -> None:
+    import pytest
 
-    expired = AccountRecoveryToken(
-        user_id=user.id,
-        token_hash="e" * 64,
-        created_at=datetime(2000, 1, 1, tzinfo=UTC),
-        expires_at=datetime(2000, 1, 2, tzinfo=UTC),
-    )
-    db.add(expired)
-    db.commit()
-    expired_id = expired.id
-    monkeypatch.setattr(type(cli.settings), "validate_runtime_security", lambda _self, _purpose: None)
-    monkeypatch.setattr(cli, "_touch_yazio_scheduler_heartbeat", lambda: None)
-    monkeypatch.setattr(cli, "run_due_yazio_syncs", lambda **_kwargs: (0, 0))
-    monkeypatch.setattr(cli.time, "monotonic", lambda: 3601.0)
-    monkeypatch.setattr(cli, "SessionLocal", lambda: nullcontext(db))
-
-    cli.run_yazio_scheduler(argparse.Namespace(once=True))
-
-    assert capsys.readouterr().out == "0 fällige Verbindung(en), 0 erfolgreich.\n"
-    assert db.get(AccountRecoveryToken, expired_id) is None
+    with pytest.raises(SystemExit, match="Backend-Lifespan"):
+        cli.run_yazio_scheduler(argparse.Namespace(once=True))

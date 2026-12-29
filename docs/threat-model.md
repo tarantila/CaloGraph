@@ -40,7 +40,7 @@ backups, and the availability of the private application.
   files as service-scoped secrets under `/run/secrets`. `.env` contains only
   their paths. Containers receive only the secrets required for their role and
   no password-bearing database URL.
-  The scheduler does not receive browser-session or MFA-encryption keys.
+  Provider schedulers run within the backend lifecycle and share its service boundary.
   Direct environment variables remain a legacy/test interface and cannot be
   combined ambiguously with `_FILE` settings.
 - **Sensitive logs:** security events use a fixed JSON schema with allowlisted
@@ -60,7 +60,7 @@ backups, and the availability of the private application.
   authenticated Fernet encryption; access tokens are not persisted.
   Compatible historical file imports require no connection or credentials and
   make no YAZIO network requests. The host-side key file is mounted only
-  into the backend and scheduler and must be protected and backed up together with database
+  into the backend and must be protected and backed up together with database
   backups. Stored source identifiers use an internal random user UUID rather
   than an email-derived digest. Credentials reach the isolated transport
   process through standard input rather than process arguments or environment
@@ -99,7 +99,7 @@ backups, and the availability of the private application.
   Repeated provider or deadline failures open a temporary shared circuit
   breaker, while authentication failures pause only the affected scheduled
   connection. `YAZIO_ENABLED` provides an operational kill switch without
-  adding Redis or a general-purpose queue. Backend and scheduler receive the
+  adding Redis or a general-purpose queue. Backend workers receive the
   same rate-limit secret so provider failures map to the same HMAC-pseudonymized
   circuit-breaker bucket.
 - **Account-recovery token theft or replay:** administrator-issued recovery

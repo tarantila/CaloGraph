@@ -116,12 +116,29 @@ credentials, access tokens, or raw health payloads:
 
 ## Automatic synchronization
 
-The dedicated `yazio-scheduler` polls due connections and performs provider
-access outside the web backend. When several user accounts are due in one
-cycle, the scheduler processes them sequentially with a fixed 90-second
-interval between accounts. There is no wait before the first account or after
-the last account. Existing per-user locks, provider capacity limits, retry
-state, rate limits, circuit breaker, and scheduler heartbeat remain active.
+The backend lifespan starts the scheduler outside the ASGI event loop. One
+PostgreSQL session advisory lock elects a leader across all workers and instances.
+YAZIO, Withings, and hourly security cleanup have independent threads; a slow or
+failed provider does not block the others. Loss of the original session/lock
+cancels new scheduling, and account operation locks continue to protect active work.
+Shutdown interrupts waits and drains started synchronization before releasing the
+leader lock. The retired `run-yazio-scheduler` CLI (including `--once`) refuses to
+start a competing scheduler; manual `sync-yazio` remains available.
+
+When several accounts are due, YAZIO processes them sequentially with the existing
+90-second delay between accounts (no wait before the first or after the last).
+Persisted `next_sync_at`, individual intervals, jitter, historical cursors, retry
+state, circuit breakers, rate/capacity limits, timeouts, user-local dates, and import
+deduplication retain their existing semantics. Backend restarts do not reset due
+times. All existing YAZIO settings/defaults remain supported by the backend.
+
+`YAZIO_PROXY_URL` optionally selects an HTTP(S) CONNECT proxy for **all** YAZIO
+operations, including login, manual synchronization, history, and automatic sync.
+TLS validation and response size limits stay enabled; redirects remain disabled.
+When configured, proxy failures fail the operation rather than falling back to a
+direct connection. Generic proxy environment variables are not used by this
+transport. Withings and other backend connections retain their existing routes.
+For Gluetun networks and upgrades, see [v0.8.0 migration](upgrade-v0.8.0.md).
 
 ### Daily trigger on app and login entry points
 
@@ -134,9 +151,9 @@ exists.
 
 The web request only updates PostgreSQL scheduling state. It never contacts
 YAZIO or invokes the SDK, transport, credential validation, or payload fetch.
-The existing `yazio-scheduler` notices the due `next_sync_at` and performs the
-provider operation through its normal VPN-routed path. No additional operator
-or environment configuration is required.
+The backend scheduler notices the due `next_sync_at` and uses the same canonical
+provider operation. Installations using a VPN must configure the selective proxy
+as described above before upgrading.
 
 ## Available methods
 
@@ -195,7 +212,7 @@ address nor an unkeyed digest of it is stored in health samples.
 For unattended operation, every YAZIO connection belongs to one CaloGraph
 user. Email and password are stored only in encrypted form in PostgreSQL. The
 separate key remains in the host-side `secrets/credential_encryption_key` file;
-Compose mounts it only into the backend and scheduler.
+Compose mounts it only into the backend.
 
 Generate the key once:
 
@@ -208,10 +225,10 @@ For a new installation, `scripts/init-secrets.sh` already creates a valid key.
 If a key is generated manually, write the resulting value to the file named by
 `CREDENTIAL_ENCRYPTION_KEY_FILE` in `.env`, keep its parent directory at mode
 `0700`, apply read-only mode `0444` to the file for the non-root container UID,
-and then recreate the backend and scheduler:
+and then recreate the backend:
 
 ```bash
-docker compose -f docker-compose.yml up -d --no-build --force-recreate backend yazio-scheduler
+docker compose -f docker-compose.yml up -d --no-build --force-recreate backend
 ```
 
 Configure a personal connection:
