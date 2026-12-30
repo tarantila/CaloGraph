@@ -38,7 +38,6 @@ if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in na
 print(name)
 print("proxy" if backend.get("environment", {}).get("YAZIO_PROXY_URL") else "direct")
 ') || exit 1
-unset target_config
 project_name=$(printf '%s\n' "$preflight" | sed -n '1p')
 egress_mode=$(printf '%s\n' "$preflight" | sed -n '2p')
 legacy_ids=$(docker ps -aq \
@@ -66,6 +65,14 @@ for legacy_id in $legacy_ids; do
       fi ;;
   esac
 done
+update_temp=$(mktemp -d "${TMPDIR:-/tmp}/calograph-update.XXXXXX")
+cleanup_update() { rm -rf -- "$update_temp"; }
+trap cleanup_update EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$target_config" | python3 scripts/update-backup-agent.py prepare "$update_temp" --project "$project_name"
+unset target_config
 recipients_file=${BACKUP_AGE_RECIPIENTS_FILE:-}
 if [ -z "$recipients_file" ] && [ -f "$project_root/.env" ] && [ -r "$project_root/.env" ]; then
   recipients_file=$(
@@ -211,6 +218,7 @@ else
 fi
 
 docker compose pull postgres backend frontend
+python3 scripts/update-backup-agent.py pull "$update_temp"
 # Disable daemon restart before stopping every matching container, including
 # already stopped instances. Never use global orphan/volume removal.
 for legacy_id in $legacy_ids; do
@@ -236,5 +244,6 @@ for legacy_id in $legacy_ids; do
   esac
 done
 docker compose exec -T backend python -m app.healthcheck
+python3 scripts/update-backup-agent.py update "$update_temp"
 docker compose ps
 printf 'Container-Update abgeschlossen. Backend-Scheduler und Provider-Status jetzt prüfen.\n'

@@ -261,6 +261,10 @@ project's legacy scheduler containers (including stopped ones), disables their
 restart policies, and verifies they stopped before stopping/recreating the backend.
 It removes only those obsolete containers without volumes or broad orphan cleanup.
 If stop, migration, or startup fails, it aborts without restarting old schedulers.
+An existing running backup agent is also pulled and updated, with its established
+archive opt-in and exact read-only source mounts retained. This happens after
+backend checks; absent or stopped agents remain unchanged. See
+[backup-agent update behavior](backup-restore.md) for retained settings and maintenance timing.
 Do not run external one-off imports concurrently. Never restart an older writer
 against a migrated schema; use a compatible tested restore procedure if needed.
 

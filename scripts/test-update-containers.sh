@@ -25,6 +25,7 @@ setup_case() {
   CASE_EXPECTED=
   mkdir -p -- "$CASE_PROJECT/scripts" "$CASE_BIN"
   cp -- "$repo_root/scripts/update-containers.sh" "$CASE_PROJECT/scripts/update-containers.sh"
+  cp -- "$repo_root/scripts/update-backup-agent.py" "$CASE_PROJECT/scripts/update-backup-agent.py"
   : >"$CASE_TRACE"
 
   cat >"$CASE_BIN/docker" <<'EOF'
@@ -116,7 +117,8 @@ expect_failure_before_backup() {
   fi
   assert_trace 'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
-  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler'
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent'
 }
 
 # Explicit process environment must override the project .env value.
@@ -132,6 +134,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$environment_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -154,6 +157,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$fallback_recipients" \
   "backup-secrets:$fallback_recipients" \
   'docker:compose pull postgres backend frontend' \
@@ -175,6 +179,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$single_quoted_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -201,6 +206,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$configured_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -230,6 +236,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$configured_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -250,6 +257,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$escaped_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -276,6 +284,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$configured_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -299,6 +308,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$configured_recipients" \
   'docker:compose pull postgres backend frontend' \
   'docker:compose stop --timeout 2100 backend' \
@@ -358,6 +368,7 @@ assert_trace \
   'docker:compose config --quiet' \
   'docker:compose --profile * config --format json' \
   'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=yazio-scheduler' \
+  'docker:ps -aq --filter label=com.docker.compose.project=synthetic-project --filter label=com.docker.compose.service=backup-agent' \
   "backup-postgres:$backup_recipients"
 
 printf 'Update-containers recipient tests passed.\n'

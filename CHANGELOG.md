@@ -5,6 +5,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Include the current Compose project's existing running backup agent in container
+  updates, retaining archive opt-in and exact read-only secret sources, preserving
+  local overlays and volumes, and verifying the prepared image and running state.
+
 ## [0.8.0]
 
 ### Highlights
