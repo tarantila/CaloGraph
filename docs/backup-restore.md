@@ -133,6 +133,29 @@ read-only host source paths rather than substituting today's dotenv defaults.
 A secrets-enabled agent without the expected read-only bind mounts causes
 restore to fail closed before stopping services or changing data.
 
+The regular `scripts/update-containers.sh` also updates an existing, running
+backup agent belonging to the current Compose project. It pulls its target image
+before stopping application services, then recreates only the agent (without
+restarting its dependencies) after backend readiness and scheduler takeover succeed.
+The prepared image is checked before and after recreation, and no late image pull
+is allowed. Agent failures make the update fail rather than report success.
+
+The updater retains the running agent's explicit enablement, database-only versus
+environment/secrets archive mode, and exact read-only archive source mounts, even
+when it was originally started with one-off shell variables or the temporary
+wrapper. Other backup options use the current target Compose configuration. Local
+`COMPOSE_FILE` overlays, including VPN configuration, are retained and checked for
+unintended changes before any backup or container stop. Missing, ambiguous, changed,
+or unsafe source mounts cause an early refusal; there is no fallback to today's
+`.env`/`secrets/` defaults and no new secret-source access is granted.
+
+Absent, stopped, and one-off agents are not automatically installed or started.
+To keep an agent disabled during updates, stop it explicitly; a still-running
+agent's established opt-in takes precedence over the template's disabled default.
+The update preserves the configured artifact/status volumes and their scheduling
+state and never removes volumes or unrelated containers. Recreation uses normal
+Compose shutdown semantics; schedule maintenance outside an active backup job.
+
 The agent performs managed-only retention: it removes only its
 exact artifact/checksum pairs and randomized partials, with symlink, hardlink,
 and path checks. Unrelated files are never selected by broad deletion.

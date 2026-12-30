@@ -302,6 +302,7 @@ jobs:
           uv run --no-project --with pytest==9.2.0
           pytest --noconftest -c /dev/null
           backend/tests/test_compose_layout.py backend/tests/test_backup_compose.py
+          backend/tests/test_update_backup_agent.py
       - run: cp .env.example .env
       - run: ./scripts/init-secrets.sh
       - name: Verify update preflight, scheduler migration, and recipient resolution

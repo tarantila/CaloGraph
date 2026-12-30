@@ -91,7 +91,8 @@ Run `./scripts/update-containers.sh` with the intended project/environment and
 `COMPOSE_FILE`. The script:
 
 1. Validates the target configuration, overlays, project identity, and recipients.
-2. Creates the mandatory encrypted backup and prepares PostgreSQL/backend/frontend images.
+2. Creates the mandatory encrypted backup and prepares PostgreSQL/backend/frontend images,
+   plus the image of an existing running backup agent.
 3. Finds all running **and stopped** legacy scheduler containers using exact Compose
    project and service labels; it rechecks ownership before mutations.
 4. Disables their restart policies, stops them with a deadline-aware grace period,
@@ -100,9 +101,13 @@ Run `./scripts/update-containers.sh` with the intended project/environment and
    including migrations, and waits for service health.
 6. Removes only those identified stopped scheduler containers, without volumes,
    and verifies backend readiness again.
+7. Updates an existing running backup agent with its retained archive mode and
+   source mounts, without restarting dependencies or installing an absent agent.
 
 The sequence is idempotent. Unrelated orphans, other Compose projects, VPN
-containers, backup agents, volumes, databases, and secrets are never removed.
+containers, volumes, databases, and secrets are never removed. Only an existing
+running backup agent is deliberately recreated for its image update; its retained
+configuration is described in [backup operations](backup-restore.md).
 No broad `--remove-orphans`, force removal, or volume removal is used. Do not run
 multiple updaters or external container controllers concurrently for one project.
 If a stop fails, no new backend starts. If startup fails, old schedulers stay
