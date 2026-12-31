@@ -5,32 +5,28 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Include the current Compose project's existing running backup agent in container
-  updates, retaining archive opt-in and exact read-only secret sources, preserving
-  local overlays and volumes, and verifying the prepared image and running state.
-
-## [0.8.0]
+## [0.8.0] - 2026-12-31
 
 ### Highlights
 
-- Adds Nutrition Expert conversations and whole-history analyses across
+- Adds Nutrition Expert in beta: conversations and whole-history analyses across
   configured providers, with focused findings and practical next steps.
 - Adds an optional personal nutrition goal that can inform Nutrition Expert
   guidance when profile data is permitted; it does not change numeric targets.
 
 ### Added
 
-- Add Nutrition Expert conversations and analyses with opt-in, provider- and
-  purpose-specific data permissions, configurable fallback order, document
-  attachments, and browser dictation.
+- Add beta Nutrition Expert conversations and analyses with opt-in,
+  provider- and purpose-specific data permissions, configurable fallback order,
+  document attachments, and browser dictation.
 - Stream provisional responses where supported as providers generate them;
   users can edit suggested follow-ups before sending. The experimental ChatGPT
   subscription connection uses a browser device-code flow.
 
 ### Fixed
 
+- Address newly reported development-tooling vulnerabilities in glob matching
+  dependencies.
 - Retry an explicitly busy ChatGPT device poll with a bounded delay, while
   reconciling uncertain responses against the original authorization.
 - Restore automatic Withings synchronization in the backend with a
@@ -44,6 +40,9 @@ follows [Semantic Versioning](https://semver.org/).
   in production, including validation of the scheduler runtime configuration.
 - Recheck scheduled YAZIO connections after acquiring the account lock and keep
   processing other accounts after one account fails, preserving heartbeat callbacks.
+- Include the current Compose project's existing running backup agent in container
+  updates, retaining archive opt-in and exact read-only secret sources, preserving
+  local overlays and volumes, and verifying the prepared image and running state.
 
 ### Changed
 
@@ -65,25 +64,36 @@ follows [Semantic Versioning](https://semver.org/).
 - Updated compatible frontend and backend dependency groups, including the
   minimatch security fix, and refreshed pinned Python, Node, uv, Playwright,
   Alpine, and GitHub Actions versions. PostgreSQL remains on major 18.
-- Consolidated Compose into the unchanged production `docker-compose.yml` and
+- Consolidated Compose into the production `docker-compose.yml` and
   standalone `docker-compose-dev.yml`. `make dev` and
-  `docker compose -f docker-compose-dev.yml up -d --build` start PostgreSQL,
-  locally built `edge` backend/Vite images, and the shared-image YAZIO scheduler.
-- Moved test, runtime E2E/Verification, and persistent Analysis Review workflows
-  into explicitly selected profiles with separate projects and service graphs.
-  Review retains its private XDG secrets, ownership guards, loopback port 8289,
-  and existing database volume; ephemeral PostgreSQL workflows use tmpfs.
+  `docker compose -f docker-compose-dev.yml up -d --build` start PostgreSQL and
+  locally built `edge` backend/frontend images; provider schedulers run in backend.
 - Replaced the tracked backup-secret overlay with `scripts/backup-compose.sh`,
   an explicit opt-in wrapper generating a private temporary JSON override.
   Source validation fails closed, mounts are read-only and never auto-created,
   and restore preserves the running agent's exact mode and source paths.
+- Added `AI_ALLOWED_ENDPOINTS` (empty by default) for exact operator-approved
+  custom AI endpoints, `YAZIO_PROXY_URL` (empty by default) for optional YAZIO-only
+  HTTP(S) CONNECT proxying with no direct fallback, and `APP_LOG_LEVEL=info` for
+  controlled application diagnostics (`debug`, `info`, `warning`, or `error`).
+- Changed `WITHINGS_SCHEDULER_ENABLED` from `false` to `true`; `WITHINGS_ENABLED`
+  remains `false`, so scheduled sync still requires explicitly enabling Withings.
+  Removed the obsolete `YAZIO_SCHEDULER_MEMORY_LIMIT`,
+  `YAZIO_SCHEDULER_CPU_LIMIT`, and `YAZIO_SCHEDULER_PIDS_LIMIT` settings because
+  scheduling now shares backend capacity. Other YAZIO scheduling settings remain.
 
 ### Upgrade notes
 
-- Apply the normal Alembic upgrade path through revision `20261223_0071`.
+- Follow the [v0.8.0 upgrade guide](https://github.com/tarantila/CaloGraph/blob/v0.8.0/docs/upgrade-v0.8.0.md)
+  before updating. Local overlays must drop the obsolete `yazio-scheduler`
+  service; VPN deployments must configure selective `YAZIO_PROXY_URL` routing
+  before enabling YAZIO. The updater stops legacy scheduler containers before
+  starting the integrated backend and leaves persistent volumes intact.
+- Apply the normal Alembic upgrade path through revision `20261229_0072`.
   Migration `0071` adds an optional, nullable personal nutrition goal; existing
-  accounts remain unset. The goal is shared with Nutrition Expert only when
-  profile data is permitted and does not update calorie or nutrient targets.
+  accounts remain unset. Migration `0072` adds persisted hourly maintenance
+  scheduling state. The goal is shared with Nutrition Expert only when profile
+  data is permitted and does not update calorie or nutrient targets.
 - New portable exports use format 4, which includes the optional profile goal.
   This release imports formats 1–4; installations that do not support format 4
   cannot import exports created by this release. Imports of format 2 or 3 set
@@ -1102,7 +1112,7 @@ documented reverse-proxy configuration is already in use.
 - Imports, targets, and analytics are consistently scoped to their user.
 
 [Unreleased]: https://github.com/tarantila/CaloGraph/compare/v0.8.0...HEAD
-[0.8.0]: https://github.com/tarantila/CaloGraph/compare/v0.7.0...v0.8.0
+[0.8.0]: https://github.com/tarantila/CaloGraph/compare/v0.7.2...v0.8.0
 [0.7.0]: https://github.com/tarantila/CaloGraph/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/tarantila/CaloGraph/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/tarantila/CaloGraph/compare/v0.6.3...v0.6.4

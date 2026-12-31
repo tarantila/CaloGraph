@@ -1,9 +1,11 @@
-# Nutrition Expert
+# Nutrition Expert (Beta)
 
-Nutrition Expert is an experimental feature for asking questions about your
-nutrition and requesting an analysis of your available history. It sends data
-to the AI provider you choose only after you grant that provider permission.
-Answers can be wrong and do not replace medical advice.
+Nutrition Expert is a beta feature for asking questions about your nutrition
+and requesting an analysis of your available history. It sends data to the AI
+provider you choose only after you grant that provider permission. Answer
+quality varies by provider, model, and the completeness of your records; a
+response may miss context or interpret evidence incorrectly. The feature is
+being refined through further quality and capability improvements.
 
 ## Set up a provider
 
@@ -156,8 +158,8 @@ Tables and lists in an answer are formatted for reading on narrow screens.
 
 Answers are observations based on the available records, not diagnoses or
 medical advice. Profile information is context from your account; a chat does
-not silently change your profile or targets. Verify important claims against
-your source records.
+not silently change your profile or targets. Check important claims against your source
+records, especially when data is incomplete or a response seems inconsistent.
 
 ## Troubleshooting
 

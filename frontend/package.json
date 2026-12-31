@@ -43,11 +43,11 @@
     "vue-tsc": "3.4.4"
   },
   "overrides": {
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "postcss-selector-parser": "7.1.8",
     "source-map-js": "1.2.2",
     "undici": "8.12.2",
-    "glob": "14.0.6",
-    "minimatch": "11.0.10"
+    "glob": "15.0.14",
+    "minimatch": "11.0.26"
   }
 }
