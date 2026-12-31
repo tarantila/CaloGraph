@@ -41,6 +41,7 @@ from app.services.apple_health_nutrition_ingestion import (
     create_apple_health_nutrition_run,
     persist_apple_food_correlation,
 )
+from tests.expert_answer_quality_cases import ANALYSIS_STARTER_DE, ANSWER_QUALITY_CASES
 from tests.expert_quality_scenarios import (
     _persist_synthetic_nutrition_days,
     persist_profile_context,
@@ -58,6 +59,30 @@ class _FixedContextDateTime(datetime):
     def now(cls, tz=None):
         value = datetime(2026, 12, 7, 12, tzinfo=UTC)
         return value if tz is None else value.astimezone(tz)
+
+
+def test_answer_quality_cases_keep_starter_goal_and_reference_facts_aligned() -> None:
+    assert {case["id"] for case in ANSWER_QUALITY_CASES} == {
+        "weight_goal_and_numeric_followup",
+        "muscle_goal_food_implementation",
+        "sparse_unknown_context",
+    }
+    for case in ANSWER_QUALITY_CASES:
+        assert case["first_turn_intent"] == "analysis_starter"
+        assert case["analysis_prompt_key"] == "analysisPrompt"
+        assert case["prompt"] == ANALYSIS_STARTER_DE
+        assert len(case["turns"]) == 2
+        assert case["turns"][0]["intent"] == "analysis_starter"
+        assert case["turns"][0]["prompt"] == case["prompt"]
+        assert case["profile"]["nutrition_goal"] == case["goal"]
+        context_and_reference = " ".join((
+            *case["known_facts"],
+            *(turn["reference_answer"] for turn in case["turns"]),
+        )).casefold()
+        for turn in case["turns"]:
+            assert turn["reference_answer"] and turn["rubric"]
+            for expected_fact in turn["expected_facts"]:
+                assert expected_fact.casefold() in context_and_reference
 
 
 @pytest.fixture

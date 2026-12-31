@@ -256,7 +256,7 @@ const de = {
     placeholder: 'Stelle eine Frage …', send: 'Senden', cancel: 'Antwort abbrechen',
     advice: 'KI-Antworten können Fehler enthalten. Sie ersetzen keine medizinische Beratung.',
     noProvider: 'Wähle zuerst einen aktiven KI-Anbieter mit einem Modell in deinen {settings}.', providerSettingsLink: 'Einstellungen', configureProvider: 'KI-Anbieter einrichten',
-    analysisPrompt: 'Bitte analysiere meine Ernährung auf Grundlage meines gesamten verfügbaren Datenverlaufs. Erkläre Beobachtungen, mögliche Zusammenhänge und sinnvolle nächste Schritte. Benenne Datenlücken.',
+    analysisPrompt: 'Bitte schau dir meinen gesamten verfügbaren Ernährungsverlauf an und berücksichtige mein Ziel, soweit es dir vorliegt. Was ist der wichtigste Ansatzpunkt, und was kann ich als Erstes konkret ausprobieren?',
     permissionTitle: 'Daten für Chats und Analysen freigeben',
     permissionDescription: 'Für deine Chats und Ernährungsanalysen erhält {provider} ({model}) deinen gesamten verfügbaren Verlauf der aktivierten Datenarten: {domains}{names}, sowie deine Chatnachrichten.{documents} Ältere Werte werden zusammengefasst. Zieladresse: {destination} Die Freigabe gilt für diesen Anbieter und diese Konfiguration. Du kannst sie in den Nutrition-Expert-Einstellungen widerrufen. Bereits übertragene Daten können nicht zurückgeholt werden. Jetzt freigeben und deine Anfrage senden?',
     withNames: ', einschließlich Mahlzeiten- und Lebensmittelnamen', allowAndStart: 'Freigeben und starten',
