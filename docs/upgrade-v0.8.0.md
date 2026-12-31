@@ -1,6 +1,6 @@
-# Upgrade to v0.8.0: integrated provider schedulers
+# Upgrade to v0.8.0
 
-Version remains `0.8.0`. Production has three default services: PostgreSQL,
+In v0.8.0, production has three default services: PostgreSQL,
 backend, and frontend. Automatic YAZIO and Withings synchronization and hourly
 security cleanup now run in the regular backend. PostgreSQL elects one scheduler
 across workers/instances; provider threads run independently of the ASGI loop.
@@ -16,15 +16,37 @@ Do not run one-off imports during the cutover. For replicas on multiple hosts,
 quiesce every old backend/scheduler writer before the first schema migration;
 the script intentionally controls only the current host's Compose project.
 
-All existing YAZIO settings retain their names/defaults, including enablement,
-interval, rolling days, polling, jitter, SDK identity, timeouts/deadlines, rate
-limits, circuit breaker, request workers, and operation capacity. Backend Compose
-forwards them. Account intervals, `next_sync_at`, user timezones, historical cursors,
-retry state, and import deduplication are retained. Startup does not reset due times.
-Remove obsolete `YAZIO_SCHEDULER_MEMORY_LIMIT`, `YAZIO_SCHEDULER_CPU_LIMIT`, and
-`YAZIO_SCHEDULER_PIDS_LIMIT` from operator configuration when convenient; adjust
-backend capacity to include provider work. Backend stop grace is 35 minutes to
-cover the maximum supported 30-minute operation deadline plus database finalization.
+## Environment changes
+
+| Setting | v0.8.0 behavior | Upgrade action |
+| --- | --- | --- |
+| `AI_ALLOWED_ENDPOINTS` | New; defaults to empty, denying all custom AI destinations. Built-in providers are unaffected. | Add exact approved custom base URLs only if you use local or gateway AI providers. |
+| `APP_LOG_LEVEL` | New; defaults to `info`. Supported values are `debug`, `info`, `warning`, and `error`; debug adds controlled application diagnostics without SQL or provider-payload logging. | Set only when a different application diagnostic level is needed. |
+| `YAZIO_PROXY_URL` | New; defaults to empty (ordinary direct routing). When set, only YAZIO uses the HTTP(S) CONNECT proxy, and proxy failure has no direct fallback. | For deployments requiring VPN egress, configure and verify the selective proxy before enabling YAZIO. |
+| `WITHINGS_SCHEDULER_ENABLED` | Default changes from `false` to `true`; `WITHINGS_ENABLED` remains `false`. | No Withings sync occurs until the integration itself is enabled. Set this to `false` to disable automatic sync. |
+| `YAZIO_SCHEDULER_MEMORY_LIMIT`, `YAZIO_SCHEDULER_CPU_LIMIT`, `YAZIO_SCHEDULER_PIDS_LIMIT` | Removed; the separate scheduler service is removed and provider work now shares backend capacity. | Remove these obsolete settings from operator configuration and review backend capacity. |
+
+The retained Withings settings are `WITHINGS_SYNC_INTERVAL_HOURS=24`,
+`WITHINGS_SYNC_DAYS=7`, and `WITHINGS_SCHEDULER_POLL_SECONDS=60`: a 24-hour
+interval, seven-day rolling window, and 60-second polling interval.
+Existing YAZIO scheduler behavior
+settings remain available, including enablement, interval, rolling days,
+polling, jitter, SDK identity, timeouts/deadlines, rate limits, circuit breaker,
+request workers, and operation capacity. Backend Compose forwards them.
+Account intervals, `next_sync_at`, user timezones, historical cursors, retry
+state, and import deduplication are retained. Startup does not reset due times.
+Backend stop grace is 35 minutes to cover the maximum supported 30-minute
+operation deadline plus database finalization.
+
+## Provider scheduler cutover
+
+The updater migrates only legacy scheduler containers belonging to the current
+Compose project, using exact project and service labels. It disables restart
+policies, stops and verifies those containers before backend startup, and removes
+only the identified stopped containers without removing volumes. Do not start a
+new backend manually while an old scheduler is active. For replicas on multiple
+hosts, quiesce every old backend/scheduler writer before the first schema
+migration; the update script controls only the current host's Compose project.
 
 ## Local Compose overlays and Gluetun
 

@@ -63,13 +63,16 @@ telemetry.
   achievements, tokens and personal integrations.
 - **Portable data:** ZIP export/import and separate CSV archive export are
   available; CSV import is not currently supported.
-- **Experimental Nutrition Expert:** chat and run whole-history analyses with
+- **Nutrition Expert (Beta):** chat and run whole-history analyses with
   focused findings and practical next steps. Choose among configured providers;
   each provider needs your permission for the data and purpose before nutrition
   or health data is sent. See provisional responses as supported providers
   generate them; attach supported documents, use browser dictation, and edit
-  suggested follow-ups. An optional personal nutrition goal can inform guidance
-  when profile data is permitted; it does not change numeric targets. See the
+  suggested follow-ups. Output quality varies by provider and model, and answers
+  can miss context or misinterpret incomplete records. The feature is being
+  refined through further quality and capability improvements. An optional
+  personal nutrition goal can inform guidance when profile data is permitted;
+  it does not change numeric targets. See the
   [Nutrition Expert guide](docs/nutrition-expert.md) for setup and details.
 - **Managed account lifecycle:** the first administrator can be created through
   the browser, then further accounts are invitation-only with password, MFA and
@@ -81,6 +84,9 @@ CaloGraph is actively evolving. Planned areas of development include:
 
 - **Richer Apple Health ingestion:** explore additional nutrition and meal-level
   data where the available Apple Health export paths provide reliable metadata.
+- **CaloTrack:** our own nutrition-tracking application is under development.
+- **Nutrition Expert:** continue improving answer quality and expanding its
+  capabilities.
 
 These are planned development directions, not compatibility guarantees or
 release commitments. External provider APIs and available data may change over
@@ -163,8 +169,8 @@ docker compose -f docker-compose-dev.yml ps
 ```
 
 `make dev` runs the same detached build/start command. The standalone
-`docker-compose-dev.yml` starts PostgreSQL, the reload-enabled backend, the Vite
-and frontend; do not combine it with production Compose. YAZIO and Withings
+`docker-compose-dev.yml` starts PostgreSQL, the reload-enabled backend, and the
+Vite frontend; do not combine it with production Compose. YAZIO and Withings
 automatic synchronization and hourly security cleanup run inside the backend
 under one PostgreSQL-elected leader, with independent worker threads.
 Local images default to `calograph-backend-dev:edge` and
