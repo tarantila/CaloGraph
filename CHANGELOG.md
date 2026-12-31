@@ -25,6 +25,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Address newly reported development-tooling vulnerabilities in glob matching
+  dependencies.
 - Retry an explicitly busy ChatGPT device poll with a bounded delay, while
   reconciling uncertain responses against the original authorization.
 - Restore automatic Withings synchronization in the backend with a
