@@ -252,7 +252,7 @@ const en = {
     placeholder: 'Ask a question …', send: 'Send', cancel: 'Cancel response',
     advice: 'AI responses can contain errors. They do not replace medical advice.',
     noProvider: 'First select an active AI provider and model in your {settings}.', providerSettingsLink: 'settings', configureProvider: 'Set up AI provider',
-    analysisPrompt: 'Please assess my nutrition using my entire available history. Explain observations, possible connections and useful next steps. Identify gaps in the data.',
+    analysisPrompt: 'Please review my full available nutrition history and consider my goal if it is available. What is the most useful opportunity, and what is one concrete thing I could try first?',
     permissionTitle: 'Allow data for chats and analyses',
     permissionDescription: 'For your chats and nutrition analyses, {provider} ({model}) receives your entire available history for the enabled categories: {domains}{names}, together with your chat messages.{documents} Older values are summarized. Destination: {destination} Permission applies to this provider and configuration. You can revoke it in Nutrition Expert settings. Data already sent cannot be retrieved. Allow access and send your request now?',
     withNames: ', including meal and food names', allowAndStart: 'Allow and start',

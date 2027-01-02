@@ -5,6 +5,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Refine Nutrition Expert's initial analysis and follow-up guidance to prioritize
+  goal-relevant next steps, concise explanations, and direct answers to follow-up
+  questions.
+
 ## [0.8.0] - 2026-12-31
 
 ### Highlights

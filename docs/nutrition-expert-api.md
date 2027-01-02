@@ -680,6 +680,16 @@ even with generated types.
 
 ## Offline quality evaluations
 
+`tests/expert_answer_quality_cases.py` defines three synthetic two-turn
+conversations for initial analyses and immediate follow-ups: a weight goal with
+an exact numeric question, muscle-building advice with known dietary constraints,
+and sparse records with a question about insufficient intake. The cases include
+reference answers and human-review criteria for relevance, practical next steps,
+continuity, and factual grounding. Their fixture checks establish structure and
+reference consistency, not model answer quality. Paired comparisons must keep
+the provider, model, and synthetic context fixed, record any starter-prompt
+change, and assess generated answers rather than exact reference wording.
+
 `tests/test_expert_evaluations.py` checks deterministic expectations for weekend
 differences without invented plateaus, low micronutrient coverage without
 deficiency diagnoses, and missing fiber without provider blending. Its Fake
