@@ -1110,7 +1110,7 @@ def test_execute_run_native_two_turn_grounding_and_scoped_evidence(
         assert timeout_seconds <= 60
         assert "get_nutrition_days" in {tool.name for tool in turn_request.tools}
         assert "server-provided canonical nutrition/weight tool result" in turn_request.request.system_instruction
-        assert "Never copy or rephrase an assistant question from prior" in turn_request.request.system_instruction
+        assert "never copied/rephrased assistant questions" in turn_request.request.system_instruction
         assert len(turn_request.request.system_instruction.encode("utf-8")) <= 8_000
         if len(sent) == 1:
             return ToolTurnResult(
